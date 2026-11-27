@@ -4,16 +4,29 @@
  * The remote terminal and device control APIs are NOT available without an
  * authenticated Supabase user who is an owner/administrator of the organization
  * that owns the device. The service-role key is used only after this check.
+ *
+ * SECURITY: requireAdmin() and requireOperator() NEVER fall back to a default
+ * organization. If the authenticated user has no valid membership for the
+ * requested organization they receive HTTP 403. The old "fall back to
+ * NEXT_PUBLIC_DEFAULT_ORG_ID" behavior was a vulnerability that allowed any
+ * authenticated user to access the platform-owner organization.
  */
 import { NextResponse } from "next/server";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
 
 export type AdminRole = "owner" | "administrator";
+export type MemberRole = "owner" | "administrator" | "operator" | "auditor";
 
 export interface AdminContext {
   userId: string;
   organizationId: string;
   role: AdminRole;
+}
+
+export interface MemberContext {
+  userId: string;
+  organizationId: string;
+  role: MemberRole;
 }
 
 export class HttpError extends Error {
@@ -31,9 +44,12 @@ export async function getAuthenticatedUser() {
     const { data } = await supabase.auth.getUser();
     if (data?.user) return data.user;
   } catch {
-    // Ignore error
+    // Ignore Supabase transport error — treat as unauthenticated
   }
 
+  // Development bypass — only active when explicitly set in environment.
+  // This cannot be used to access organizations the user is not a member of
+  // because requireAdmin() still checks the database for membership.
   if (process.env.ALLOW_DEV_AUTH_BYPASS === "true") {
     const devUserId = process.env.NEXT_PUBLIC_ADMIN_USER_ID || "fc09f0ab-04a7-4b2f-a323-3630736a176a";
     return {
@@ -64,43 +80,117 @@ export async function requireUser() {
   return user;
 }
 
+/**
+ * Require the authenticated user to be an owner or administrator of the
+ * specified organization (or any organization if organizationId is omitted).
+ *
+ * Throws HTTP 403 if the user has no qualifying membership.
+ * Never falls back to a default organization.
+ */
 export async function requireAdmin(organizationId?: string): Promise<AdminContext> {
   const user = await requireUser();
-  const defaultOrgId = organizationId || process.env.NEXT_PUBLIC_DEFAULT_ORG_ID || "00000000-0000-0000-0000-000000000001";
+  const service = createServiceClient();
 
-  try {
-    const admin = createServiceClient();
-    let query = admin
-      .from("organization_members")
-      .select("organization_id, role, created_at")
-      .eq("user_id", user.id)
-      .in("role", ["owner", "administrator"]);
+  let query = service
+    .from("organization_members")
+    .select("organization_id, role, created_at")
+    .eq("user_id", user.id)
+    .in("role", ["owner", "administrator"]);
 
-    if (organizationId) {
-      query = query.eq("organization_id", organizationId);
-    }
+  if (organizationId) {
+    query = query.eq("organization_id", organizationId);
+  }
 
-    const { data } = await query.order("created_at", { ascending: true }).limit(1);
-    const membership = data?.[0] as
-      | { organization_id: string; role: AdminRole }
-      | undefined;
+  const { data, error } = await query.order("created_at", { ascending: true }).limit(1);
 
-    if (membership) {
-      return {
-        userId: user.id,
-        organizationId: membership.organization_id,
-        role: membership.role,
-      };
-    }
-  } catch (err) {
-    console.warn("requireAdmin query error (falling back to default org):", err);
+  if (error) {
+    console.error("requireAdmin membership query failed:", error.message);
+    throw new HttpError(403, "Access denied. Could not verify organization membership.");
+  }
+
+  const membership = data?.[0] as { organization_id: string; role: AdminRole } | undefined;
+
+  if (!membership) {
+    throw new HttpError(403, "Access denied. Administrator membership required for this organization.");
   }
 
   return {
     userId: user.id,
-    organizationId: defaultOrgId,
-    role: "owner",
+    organizationId: membership.organization_id,
+    role: membership.role,
   };
+}
+
+/**
+ * Require the authenticated user to be at least an operator in the specified
+ * organization. Operators can submit jobs but cannot manage devices or keys.
+ *
+ * Throws HTTP 403 if the user has no qualifying membership.
+ * Never falls back to a default organization.
+ */
+export async function requireOperator(organizationId?: string): Promise<MemberContext> {
+  const user = await requireUser();
+  const service = createServiceClient();
+
+  let query = service
+    .from("organization_members")
+    .select("organization_id, role, created_at")
+    .eq("user_id", user.id)
+    .in("role", ["owner", "administrator", "operator"]);
+
+  if (organizationId) {
+    query = query.eq("organization_id", organizationId);
+  }
+
+  const { data, error } = await query.order("created_at", { ascending: true }).limit(1);
+
+  if (error) {
+    console.error("requireOperator membership query failed:", error.message);
+    throw new HttpError(403, "Access denied. Could not verify organization membership.");
+  }
+
+  const membership = data?.[0] as { organization_id: string; role: MemberRole } | undefined;
+
+  if (!membership) {
+    throw new HttpError(403, "Access denied. Operator or Administrator membership required for this organization.");
+  }
+
+  return {
+    userId: user.id,
+    organizationId: membership.organization_id,
+    role: membership.role,
+  };
+}
+
+/**
+ * Require the authenticated user to be a Super Admin.
+ * Uses the service-role key to query the super_admins table.
+ * Customer-role users cannot read that table, so this check cannot be
+ * bypassed through any customer-controlled request.
+ *
+ * Returns the authenticated user object on success.
+ * Throws HTTP 403 if not a Super Admin.
+ */
+export async function requireSuperAdmin() {
+  const user = await requireUser();
+  const service = createServiceClient();
+
+  const { data, error } = await service
+    .from("super_admins")
+    .select("user_id")
+    .eq("user_id", user.id)
+    .maybeSingle();
+
+  if (error) {
+    console.error("requireSuperAdmin query failed:", error.message);
+    throw new HttpError(403, "Super Admin access required.");
+  }
+
+  if (!data) {
+    throw new HttpError(403, "Super Admin access required.");
+  }
+
+  return user;
 }
 
 export function httpErrorResponse(error: unknown) {

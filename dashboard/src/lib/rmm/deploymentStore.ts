@@ -1,12 +1,13 @@
-import fs from "fs/promises";
-import fsSync from "fs";
-import path from "path";
 import crypto from "crypto";
+import path from "path";
 import os from "os";
+import fs from "fs/promises";
 import { exec } from "child_process";
 import { promisify } from "util";
+import { createServiceClient } from "@/lib/supabase/server";
 
 const execAsync = promisify(exec);
+const PACKAGE_BUCKET = process.env.PACKAGE_BUCKET || "packages";
 
 export type DeploymentState =
   | "queued"
@@ -18,7 +19,9 @@ export type DeploymentState =
   | "succeeded"
   | "failed"
   | "cancelled"
-  | "reboot_required";
+  | "reboot_required"
+  | "blocked"
+  | "expired";
 
 export interface DetectionRule {
   type: "msi_product_code" | "registry_value" | "file_exists" | "file_version" | "service_exists" | "process_running";
@@ -57,37 +60,12 @@ export interface DeploymentJobRecord {
   output?: string | null;
   error_summary?: string | null;
   reboot_required?: boolean;
-  download_token: string;
+  download_token?: string;
   requested_by?: string;
   created_at: string;
   started_at?: string | null;
   completed_at?: string | null;
   updated_at: string;
-}
-
-const DATA_ROOT = path.join(process.cwd(), "data");
-const PACKAGES_DIR = path.join(DATA_ROOT, "packages");
-const DEPLOYMENTS_FILE = path.join(DATA_ROOT, "deployments.json");
-
-function ensureDirs() {
-  if (!fsSync.existsSync(PACKAGES_DIR)) {
-    fsSync.mkdirSync(PACKAGES_DIR, { recursive: true });
-  }
-}
-
-async function loadDeployments(): Promise<DeploymentJobRecord[]> {
-  ensureDirs();
-  try {
-    const raw = await fs.readFile(DEPLOYMENTS_FILE, "utf8");
-    return JSON.parse(raw);
-  } catch {
-    return [];
-  }
-}
-
-async function saveDeployments(list: DeploymentJobRecord[]): Promise<void> {
-  ensureDirs();
-  await fs.writeFile(DEPLOYMENTS_FILE, JSON.stringify(list, null, 2), "utf8");
 }
 
 /**
@@ -99,6 +77,7 @@ export async function extractMsiMetadata(filePath: string): Promise<{
   productVersion?: string;
   manufacturer?: string;
 }> {
+  if (process.platform !== "win32") return {};
   try {
     const psScript = `
       $path = [System.IO.Path]::GetFullPath("${filePath.replace(/\\/g, "\\\\")}")
@@ -133,8 +112,7 @@ export async function extractMsiMetadata(filePath: string): Promise<{
         timeout: 10000,
         windowsHide: true,
       });
-      const parsed = JSON.parse(stdout.trim() || "{}");
-      return parsed;
+      return JSON.parse(stdout.trim() || "{}");
     } finally {
       await fs.unlink(tmpPs).catch(() => {});
     }
@@ -152,6 +130,7 @@ export async function extractExeMetadata(filePath: string): Promise<{
   productVersion?: string;
   companyName?: string;
 }> {
+  if (process.platform !== "win32") return {};
   try {
     const psScript = `
       $path = [System.IO.Path]::GetFullPath("${filePath.replace(/\\/g, "\\\\")}")
@@ -174,8 +153,7 @@ export async function extractExeMetadata(filePath: string): Promise<{
         timeout: 10000,
         windowsHide: true,
       });
-      const parsed = JSON.parse(stdout.trim() || "{}");
-      return parsed;
+      return JSON.parse(stdout.trim() || "{}");
     } finally {
       await fs.unlink(tmpPs).catch(() => {});
     }
@@ -192,6 +170,8 @@ export interface PublishPackageOptions {
   detectionRule?: DetectionRule;
   requiresReboot?: boolean;
   timeoutSeconds?: number;
+  organizationId?: string;
+  adminUserId?: string;
 }
 
 export async function storePackageFile(
@@ -200,6 +180,7 @@ export async function storePackageFile(
   options: PublishPackageOptions = {}
 ): Promise<{
   packageId: string;
+  packageVersionId: string;
   packageName: string;
   packageFormat: "msi" | "exe" | "msix" | "zip";
   version: string;
@@ -211,70 +192,134 @@ export async function storePackageFile(
   detectionRule: DetectionRule;
   requiresReboot: boolean;
 }> {
-  ensureDirs();
-
   const sha256 = crypto.createHash("sha256").update(fileBuffer).digest("hex");
   const ext = path.extname(originalFilename).toLowerCase();
   const format: "msi" | "exe" | "msix" | "zip" =
     ext === ".msi" ? "msi" : ext === ".msix" ? "msix" : ext === ".zip" ? "zip" : "exe";
 
-  const packageId = crypto.randomUUID();
-  const storedFilename = `${packageId}${ext}`;
-  const localFilePath = path.join(PACKAGES_DIR, storedFilename);
-
-  await fs.writeFile(localFilePath, fileBuffer);
-
   let detectedName: string | undefined;
   let detectedVersion: string | undefined;
   let autoDetectionRule: DetectionRule = { type: "file_exists", path: "" };
 
-  if (format === "msi") {
-    const meta = await extractMsiMetadata(localFilePath);
-    detectedName = meta.productName;
-    detectedVersion = meta.productVersion;
-    if (meta.productCode) {
-      autoDetectionRule = {
-        type: "msi_product_code",
-        value: meta.productCode,
-      };
+  // Write temporary file for Windows metadata extraction if possible
+  const tmpFile = path.join(os.tmpdir(), `sr_pkg_${Date.now()}_${path.basename(originalFilename)}`);
+  try {
+    await fs.writeFile(tmpFile, fileBuffer);
+    if (format === "msi") {
+      const meta = await extractMsiMetadata(tmpFile);
+      detectedName = meta.productName;
+      detectedVersion = meta.productVersion;
+      if (meta.productCode) {
+        autoDetectionRule = {
+          type: "msi_product_code",
+          value: meta.productCode,
+        };
+      }
+    } else if (format === "exe") {
+      const meta = await extractExeMetadata(tmpFile);
+      detectedName = meta.productName;
+      detectedVersion = meta.productVersion;
     }
-  } else if (format === "exe") {
-    const meta = await extractExeMetadata(localFilePath);
-    detectedName = meta.productName;
-    detectedVersion = meta.productVersion;
+  } catch (err) {
+    console.warn("Metadata inspection warning:", err);
+  } finally {
+    await fs.unlink(tmpFile).catch(() => {});
   }
 
   const baseNameWithoutExt = path.basename(originalFilename, ext);
   const finalName = options.name?.trim() || detectedName?.trim() || baseNameWithoutExt || "Software Package";
   const finalVersion = options.version?.trim() || detectedVersion?.trim() || "1.0.0";
 
-  // Safe install argument defaults
   let finalInstallArgs = options.installArgs?.trim();
   if (!finalInstallArgs) {
-    if (format === "msi") {
-      finalInstallArgs = "/qn /norestart";
-    } else {
-      finalInstallArgs = "";
-    }
+    finalInstallArgs = format === "msi" ? "/qn /norestart" : "";
   }
 
-  // Final detection rule
   const finalDetectionRule = options.detectionRule || autoDetectionRule;
   if (!finalDetectionRule.value && !finalDetectionRule.path) {
-    // If no specific rule could be determined, fallback to registry uninstall check for the name
     finalDetectionRule.type = "registry_value";
     finalDetectionRule.path = `HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${finalName}`;
     finalDetectionRule.name = "DisplayName";
   }
 
+  const supabase = createServiceClient();
+  const orgId = options.organizationId || "00000000-0000-0000-0000-000000000001";
+
+  // 1. Upsert software_packages record
+  const { data: pkgRow, error: pkgErr } = await supabase
+    .from("software_packages")
+    .upsert(
+      {
+        organization_id: orgId,
+        name: finalName,
+        description: `Package for ${finalName}`,
+        created_by: options.adminUserId || null,
+      },
+      { onConflict: "organization_id,name" }
+    )
+    .select("id")
+    .single();
+
+  if (pkgErr || !pkgRow) {
+    throw new Error(`Failed to create package record: ${pkgErr?.message || "Unknown error"}`);
+  }
+
+  const packageId = pkgRow.id;
+  const safeFilename = path.basename(originalFilename).replace(/[^a-zA-Z0-9._-]/g, "_");
+  const storagePath = `${orgId}/${packageId}/${finalVersion}/${safeFilename}`;
+
+  // 2. Upload binary to Supabase Storage private bucket
+  const { error: uploadErr } = await supabase.storage
+    .from(PACKAGE_BUCKET)
+    .upload(storagePath, fileBuffer, {
+      contentType: "application/octet-stream",
+      upsert: true,
+    });
+
+  if (uploadErr) {
+    throw new Error(`Failed to upload package to storage: ${uploadErr.message}`);
+  }
+
+  // 3. Upsert software_package_versions record (auto-approved for admin uploads)
+  const { data: versionRow, error: verErr } = await supabase
+    .from("software_package_versions")
+    .upsert(
+      {
+        package_id: packageId,
+        organization_id: orgId,
+        version: finalVersion,
+        package_format: format,
+        storage_path: storagePath,
+        sha256,
+        file_size_bytes: fileBuffer.length,
+        install_args: finalInstallArgs,
+        uninstall_args: options.uninstallArgs || (format === "msi" ? "/qn /norestart" : undefined),
+        detection_rules: finalDetectionRule,
+        requires_reboot: options.requiresReboot || false,
+        approval_status: "approved",
+        approved_at: new Date().toISOString(),
+        approved_by: options.adminUserId || null,
+        published_at: new Date().toISOString(),
+        created_by: options.adminUserId || null,
+      },
+      { onConflict: "package_id,version" }
+    )
+    .select("id")
+    .single();
+
+  if (verErr || !versionRow) {
+    throw new Error(`Failed to create package version record: ${verErr?.message || "Unknown error"}`);
+  }
+
   return {
     packageId,
+    packageVersionId: versionRow.id,
     packageName: finalName,
     packageFormat: format,
     version: finalVersion,
     fileSizeBytes: fileBuffer.length,
     sha256,
-    storagePath: storedFilename,
+    storagePath,
     installArgs: finalInstallArgs,
     uninstallArgs: options.uninstallArgs || (format === "msi" ? "/qn /norestart" : undefined),
     detectionRule: finalDetectionRule,
@@ -285,6 +330,7 @@ export async function storePackageFile(
 export async function createDeployments(
   pkg: {
     packageId: string;
+    packageVersionId?: string;
     packageName: string;
     packageFormat: "msi" | "exe" | "msix" | "zip";
     version: string;
@@ -302,94 +348,99 @@ export async function createDeployments(
   organizationId: string,
   requestedBy?: string
 ): Promise<DeploymentJobRecord[]> {
-  const deployments = await loadDeployments();
-  const created: DeploymentJobRecord[] = [];
+  const supabase = createServiceClient();
+  const versionId = pkg.packageVersionId || pkg.packageId;
 
-  for (const target of targets) {
-    const job: DeploymentJobRecord = {
-      id: crypto.randomUUID(),
-      package_id: pkg.packageId,
-      package_version_id: pkg.packageId,
-      package_name: pkg.packageName,
-      package_format: pkg.packageFormat,
-      version: pkg.version,
-      file_name: path.basename(pkg.storagePath),
-      file_size_bytes: pkg.fileSizeBytes,
-      sha256: pkg.sha256,
-      storage_path: pkg.storagePath,
-      device_id: target.deviceId,
-      device_hostname: target.hostname || "Windows Host",
-      organization_id: organizationId,
-      operation: "install",
-      install_args: pkg.installArgs,
-      uninstall_args: pkg.uninstallArgs,
-      repair_args: pkg.repairArgs,
-      detection_rules: pkg.detectionRule,
-      requires_reboot: pkg.requiresReboot,
-      timeout_seconds: pkg.timeoutSeconds || 600,
-      state: "queued",
-      progress: 0,
-      attempts: 0,
-      max_attempts: 2,
-      exit_code: null,
-      output: null,
-      error_summary: null,
-      reboot_required: false,
-      download_token: crypto.randomBytes(24).toString("hex"),
-      requested_by: requestedBy,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
+  const jobsToInsert = targets.map((target) => ({
+    organization_id: organizationId,
+    device_id: target.deviceId,
+    package_version_id: versionId,
+    operation: "install" as const,
+    state: "queued" as const,
+    progress: 0,
+    attempts: 0,
+    max_attempts: 2,
+    requested_by: requestedBy || null,
+    scheduled_for: new Date().toISOString(),
+  }));
 
-    deployments.unshift(job);
-    created.push(job);
+  const { data: insertedJobs, error } = await supabase
+    .from("deployment_jobs")
+    .insert(jobsToInsert)
+    .select("*");
+
+  if (error) {
+    throw new Error(`Failed to insert deployment jobs: ${error.message}`);
   }
 
-  await saveDeployments(deployments);
-  return created;
+  const targetMap = new Map(targets.map((t) => [t.deviceId, t.hostname]));
+
+  return (insertedJobs || []).map((job) => ({
+    id: job.id,
+    package_id: pkg.packageId,
+    package_version_id: job.package_version_id,
+    package_name: pkg.packageName,
+    package_format: pkg.packageFormat,
+    version: pkg.version,
+    file_name: path.basename(pkg.storagePath),
+    file_size_bytes: pkg.fileSizeBytes,
+    sha256: pkg.sha256,
+    storage_path: pkg.storagePath,
+    device_id: job.device_id,
+    device_hostname: targetMap.get(job.device_id) || "Windows Host",
+    organization_id: job.organization_id,
+    operation: job.operation || "install",
+    install_args: pkg.installArgs,
+    uninstall_args: pkg.uninstallArgs,
+    repair_args: pkg.repairArgs,
+    detection_rules: pkg.detectionRule,
+    requires_reboot: pkg.requiresReboot,
+    timeout_seconds: pkg.timeoutSeconds || 600,
+    state: job.state,
+    progress: job.progress || 0,
+    attempts: job.attempts || 0,
+    max_attempts: job.max_attempts || 2,
+    exit_code: job.exit_code,
+    output: job.stdout_text,
+    error_summary: job.error_summary,
+    reboot_required: job.reboot_required,
+    requested_by: job.requested_by,
+    created_at: job.created_at,
+    started_at: job.started_at,
+    completed_at: job.completed_at,
+    updated_at: job.updated_at,
+  }));
 }
 
 export async function getPendingDeploymentsCount(deviceId: string): Promise<number> {
-  const list = await loadDeployments();
-  return list.filter((j) => j.device_id === deviceId && (j.state === "queued" || j.state === "waiting_for_device")).length;
+  const supabase = createServiceClient();
+  const { count, error } = await supabase
+    .from("deployment_jobs")
+    .select("id", { count: "exact", head: true })
+    .eq("device_id", deviceId)
+    .in("state", ["queued", "waiting_for_device", "downloading", "installing", "validating", "verifying"]);
+
+  if (error) return 0;
+  return count || 0;
 }
 
 export async function claimNextDeployment(deviceId: string, baseUrl = "http://localhost:3000"): Promise<any | null> {
-  const list = await loadDeployments();
-  const index = list.findIndex((j) => j.device_id === deviceId && (j.state === "queued" || j.state === "waiting_for_device"));
-  if (index === -1) return null;
+  const supabase = createServiceClient();
+  const { data, error } = await supabase.rpc("rmm_claim_deployment", {
+    p_device_id: deviceId,
+  });
 
-  const job = list[index];
-  job.attempts += 1;
-  job.state = "downloading";
-  job.progress = 20;
-  job.started_at = job.started_at || new Date().toISOString();
-  job.updated_at = new Date().toISOString();
+  if (error || !data) return null;
+  const job = Array.isArray(data) ? data[0] : data;
+  if (!job) return null;
 
-  await saveDeployments(list);
-
-  const downloadUrl = `${baseUrl}/api/packages/download/${job.package_id}?token=${job.download_token}`;
+  const { data: signed } = await supabase.storage
+    .from(PACKAGE_BUCKET)
+    .createSignedUrl(job.storage_path, 900);
 
   return {
-    job_id: job.id,
-    package_version_id: job.package_version_id,
-    operation: job.operation,
-    attempt_number: job.attempts,
-    package_name: job.package_name,
-    package_format: job.package_format,
-    version: job.version,
-    storage_path: job.storage_path,
-    sha256: job.sha256,
-    file_size_bytes: job.file_size_bytes,
-    install_args: job.install_args,
-    uninstall_args: job.uninstall_args,
-    repair_args: job.repair_args,
-    detection_rules: job.detection_rules,
-    prerequisites: [],
-    signature_subject: null,
-    requires_reboot: job.requires_reboot,
-    timeout_seconds: job.timeout_seconds,
-    download_url: downloadUrl,
+    ...job,
+    download_url: signed?.signedUrl ?? `${baseUrl}/api/packages/download/${job.package_version_id}`,
   };
 }
 
@@ -404,73 +455,212 @@ export async function updateDeploymentProgress(
     reboot_required?: boolean | null;
   }
 ): Promise<DeploymentJobRecord | null> {
-  const list = await loadDeployments();
-  const job = list.find((j) => j.id === jobId);
-  if (!job) return null;
+  const supabase = createServiceClient();
+  const updatePayload: Record<string, any> = {
+    updated_at: new Date().toISOString(),
+  };
 
-  if (update.state) job.state = update.state;
-  if (typeof update.progress === "number") job.progress = update.progress;
-  if (update.exit_code !== undefined) job.exit_code = update.exit_code;
-  if (update.output) job.output = update.output;
-  if (update.error) job.error_summary = update.error;
-  if (typeof update.reboot_required === "boolean") job.reboot_required = update.reboot_required;
+  if (update.state) updatePayload.state = update.state;
+  if (typeof update.progress === "number") updatePayload.progress = update.progress;
+  if (update.exit_code !== undefined) updatePayload.exit_code = update.exit_code;
+  if (update.output !== undefined) updatePayload.stdout_text = update.output;
+  if (update.error !== undefined) updatePayload.error_summary = update.error;
+  if (typeof update.reboot_required === "boolean") updatePayload.reboot_required = update.reboot_required;
 
-  if (job.state === "succeeded" || job.state === "failed" || job.state === "reboot_required" || job.state === "cancelled") {
-    job.completed_at = new Date().toISOString();
+  if (
+    update.state === "succeeded" ||
+    update.state === "failed" ||
+    update.state === "cancelled" ||
+    update.state === "reboot_required"
+  ) {
+    updatePayload.completed_at = new Date().toISOString();
   }
-  job.updated_at = new Date().toISOString();
 
-  await saveDeployments(list);
-  return job;
+  const { data, error } = await supabase
+    .from("deployment_jobs")
+    .update(updatePayload)
+    .eq("id", jobId)
+    .select("*")
+    .maybeSingle();
+
+  if (error || !data) return null;
+  return getDeploymentById(jobId);
 }
 
-export async function cancelDeployment(jobId: string): Promise<boolean> {
-  const list = await loadDeployments();
-  const job = list.find((j) => j.id === jobId);
-  if (!job) return false;
-  if (job.state === "succeeded" || job.state === "failed") return false;
+export async function cancelDeployment(jobId: string, organizationId?: string): Promise<boolean> {
+  const supabase = createServiceClient();
+  let query = supabase
+    .from("deployment_jobs")
+    .update({
+      state: "cancelled",
+      completed_at: new Date().toISOString(),
+      error_summary: "Cancelled by administrator",
+    })
+    .eq("id", jobId)
+    .not("state", "in", '("succeeded","failed","cancelled")');
 
-  job.state = "cancelled";
-  job.completed_at = new Date().toISOString();
-  job.updated_at = new Date().toISOString();
-  job.error_summary = "Cancelled by administrator";
+  if (organizationId) {
+    query = query.eq("organization_id", organizationId);
+  }
 
-  await saveDeployments(list);
-  return true;
+  const { error } = await query;
+  return !error;
 }
 
-export async function retryDeployment(jobId: string): Promise<boolean> {
-  const list = await loadDeployments();
-  const job = list.find((j) => j.id === jobId);
-  if (!job) return false;
+export async function retryDeployment(jobId: string, organizationId?: string): Promise<boolean> {
+  const supabase = createServiceClient();
+  let query = supabase
+    .from("deployment_jobs")
+    .update({
+      state: "queued",
+      progress: 0,
+      exit_code: null,
+      stdout_text: null,
+      error_summary: null,
+      reboot_required: false,
+      started_at: null,
+      completed_at: null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", jobId);
 
-  job.state = "queued";
-  job.progress = 0;
-  job.exit_code = null;
-  job.output = null;
-  job.error_summary = null;
-  job.reboot_required = false;
-  job.started_at = null;
-  job.completed_at = null;
-  job.updated_at = new Date().toISOString();
+  if (organizationId) {
+    query = query.eq("organization_id", organizationId);
+  }
 
-  await saveDeployments(list);
-  return true;
+  const { error } = await query;
+  return !error;
 }
 
 export async function getPackageFilePath(storagePath: string): Promise<string | null> {
-  const full = path.join(PACKAGES_DIR, path.basename(storagePath));
-  if (fsSync.existsSync(full)) {
-    return full;
-  }
+  // Backwards compatibility helper
   return null;
 }
 
-export async function getAllDeployments(): Promise<DeploymentJobRecord[]> {
-  return await loadDeployments();
+export async function getAllDeployments(organizationId?: string): Promise<DeploymentJobRecord[]> {
+  const supabase = createServiceClient();
+  let query = supabase
+    .from("deployment_jobs")
+    .select(`
+      *,
+      devices:device_id (hostname, display_name),
+      software_package_versions:package_version_id (
+        id, package_id, version, package_format, storage_path, sha256, file_size_bytes,
+        install_args, uninstall_args, repair_args, detection_rules, requires_reboot,
+        software_packages:package_id (name)
+      )
+    `)
+    .order("created_at", { ascending: false })
+    .limit(100);
+
+  if (organizationId) {
+    query = query.eq("organization_id", organizationId);
+  }
+
+  const { data, error } = await query;
+  if (error || !data) return [];
+
+  return data.map((row: any) => {
+    const version = row.software_package_versions;
+    const pkg = version?.software_packages;
+    const device = row.devices;
+    return {
+      id: row.id,
+      package_id: version?.package_id || "",
+      package_version_id: row.package_version_id,
+      package_name: pkg?.name || "Software Package",
+      package_format: version?.package_format || "exe",
+      version: version?.version || "1.0.0",
+      file_name: path.basename(version?.storage_path || "package"),
+      file_size_bytes: version?.file_size_bytes || 0,
+      sha256: version?.sha256 || "",
+      storage_path: version?.storage_path || "",
+      device_id: row.device_id,
+      device_hostname: device?.hostname || device?.display_name || "Windows Host",
+      organization_id: row.organization_id,
+      operation: row.operation || "install",
+      install_args: version?.install_args,
+      uninstall_args: version?.uninstall_args,
+      repair_args: version?.repair_args,
+      detection_rules: version?.detection_rules || {},
+      requires_reboot: version?.requires_reboot || false,
+      timeout_seconds: 600,
+      state: row.state,
+      progress: row.progress || 0,
+      attempts: row.attempts || 0,
+      max_attempts: row.max_attempts || 2,
+      exit_code: row.exit_code,
+      output: row.stdout_text,
+      error_summary: row.error_summary,
+      reboot_required: row.reboot_required,
+      requested_by: row.requested_by,
+      created_at: row.created_at,
+      started_at: row.started_at,
+      completed_at: row.completed_at,
+      updated_at: row.updated_at,
+    };
+  });
 }
 
-export async function getDeploymentById(id: string): Promise<DeploymentJobRecord | null> {
-  const list = await loadDeployments();
-  return list.find((j) => j.id === id) || null;
+export async function getDeploymentById(id: string, organizationId?: string): Promise<DeploymentJobRecord | null> {
+  const supabase = createServiceClient();
+  let query = supabase
+    .from("deployment_jobs")
+    .select(`
+      *,
+      devices:device_id (hostname, display_name),
+      software_package_versions:package_version_id (
+        id, package_id, version, package_format, storage_path, sha256, file_size_bytes,
+        install_args, uninstall_args, repair_args, detection_rules, requires_reboot,
+        software_packages:package_id (name)
+      )
+    `)
+    .eq("id", id);
+
+  if (organizationId) {
+    query = query.eq("organization_id", organizationId);
+  }
+
+  const { data, error } = await query.maybeSingle();
+  if (error || !data) return null;
+
+  const version = data.software_package_versions;
+  const pkg = version?.software_packages;
+  const device = data.devices;
+
+  return {
+    id: data.id,
+    package_id: version?.package_id || "",
+    package_version_id: data.package_version_id,
+    package_name: pkg?.name || "Software Package",
+    package_format: version?.package_format || "exe",
+    version: version?.version || "1.0.0",
+    file_name: path.basename(version?.storage_path || "package"),
+    file_size_bytes: version?.file_size_bytes || 0,
+    sha256: version?.sha256 || "",
+    storage_path: version?.storage_path || "",
+    device_id: data.device_id,
+    device_hostname: device?.hostname || device?.display_name || "Windows Host",
+    organization_id: data.organization_id,
+    operation: data.operation || "install",
+    install_args: version?.install_args,
+    uninstall_args: version?.uninstall_args,
+    repair_args: version?.repair_args,
+    detection_rules: version?.detection_rules || {},
+    requires_reboot: version?.requires_reboot || false,
+    timeout_seconds: 600,
+    state: data.state,
+    progress: data.progress || 0,
+    attempts: data.attempts || 0,
+    max_attempts: data.max_attempts || 2,
+    exit_code: data.exit_code,
+    output: data.stdout_text,
+    error_summary: data.error_summary,
+    reboot_required: data.reboot_required,
+    requested_by: data.requested_by,
+    created_at: data.created_at,
+    started_at: data.started_at,
+    completed_at: data.completed_at,
+    updated_at: data.updated_at,
+  };
 }

@@ -3,6 +3,9 @@ import type { NextConfig } from "next";
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://uhbadfopfolwwooqzzbb.supabase.co";
 
 const nextConfig: NextConfig = {
+  experimental: {
+    agentUpgrade: "security",
+  },
   async rewrites() {
     return [
       {

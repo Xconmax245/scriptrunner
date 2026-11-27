@@ -339,12 +339,25 @@ public static class AgentInstaller
                 }
 
                 // Step 5: Start background worker / Windows Service
+                // Use a strict CancellationToken so this step NEVER blocks the UI for more than 12 s.
                 reportProgress(85, "Configuring background service...");
 
+                using var svcCts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
                 bool serviceRunning = false;
-                if (isAdmin)
+                try
                 {
-                    serviceRunning = RegisterAndStartService(targetExePath);
+                    if (isAdmin)
+                    {
+                        serviceRunning = await Task.Run(() => RegisterAndStartService(targetExePath), svcCts.Token);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    Log("Service registration timed out after 12 s — falling back to worker process.");
+                }
+                catch (Exception svcEx)
+                {
+                    Log($"Service registration error: {svcEx.Message} — falling back to worker process.");
                 }
 
                 if (!serviceRunning)
@@ -457,76 +470,48 @@ public static class AgentInstaller
     {
         try
         {
-            Log("Registering service via PowerShell...");
-            string psScript = $@"
-$ErrorActionPreference = 'Stop'
-try {{
-    $svc = Get-Service -Name '{ServiceName}' -ErrorAction SilentlyContinue
-    if ($svc) {{
-        Stop-Service -Name '{ServiceName}' -Force -ErrorAction SilentlyContinue
-        & sc.exe delete {ServiceName} | Out-Null
-        Start-Sleep -Milliseconds 600
-    }}
-    $bp = '\""{targetExePath}\"" --service'
-    & sc.exe create {ServiceName} binPath= $bp start= auto DisplayName= 'ScriptRunner Authorized Agent' | Out-Null
-    & sc.exe description {ServiceName} 'Authorized corporate background execution agent for remote PowerShell administration.' | Out-Null
-    & sc.exe failure {ServiceName} reset= 86400 actions= restart/5000/restart/10000/restart/30000 | Out-Null
-    Start-Service -Name '{ServiceName}' -ErrorAction SilentlyContinue
-    $status = (Get-Service -Name '{ServiceName}').Status
-    Write-Output ""STATUS:$status""
-}} catch {{
-    Write-Output ""ERROR:$($_.Exception.Message)""
-}}
-";
+            Log("Registering Windows Service via sc.exe...");
 
-            var psi = new ProcessStartInfo
+            // Stop and delete any existing instance cleanly
+            RunCommandTimed("sc.exe", $"stop {ServiceName}", 4000);
+            Thread.Sleep(400);
+            RunCommandTimed("sc.exe", $"delete {ServiceName}", 4000);
+            Thread.Sleep(500);
+
+            // Build the bin path with proper quoting for sc.exe
+            // sc.exe requires the binPath value to be wrapped in escaped quotes
+            string binPath = $"\"{targetExePath}\" --service";
+            int createExit = RunCommandTimed("sc.exe",
+                $"create {ServiceName} binPath= \"{binPath}\" start= auto DisplayName= \"ScriptRunner Authorized Agent\"",
+                6000);
+            Log($"sc.exe create exit code: {createExit}");
+
+            if (createExit != 0)
             {
-                FileName = "powershell.exe",
-                Arguments = $"-NoProfile -ExecutionPolicy Bypass -Command \"{psScript.Replace("\"", "\\\"").Replace("\r\n", " ")}\"",
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
-
-            using var proc = Process.Start(psi);
-            if (proc != null)
-            {
-                string stdout = proc.StandardOutput.ReadToEnd();
-                proc.WaitForExit(15000);
-                Log($"PowerShell service output: {stdout.Trim()}");
-
-                if (stdout.Contains("STATUS:Running", StringComparison.OrdinalIgnoreCase))
-                {
-                    Log("Windows Service ScriptRunnerAgent is Running.");
-                    return true;
-                }
+                Log($"sc.exe create failed (exit {createExit}). Service install unavailable.");
+                return false;
             }
 
-            // Secondary check with sc.exe
-            RunCommand("sc.exe", $"start {ServiceName}");
-            Thread.Sleep(1500);
-            var queryPsi = new ProcessStartInfo
+            RunCommandTimed("sc.exe",
+                $"description {ServiceName} \"Authorized corporate background execution agent for remote PowerShell administration.\"",
+                3000);
+            RunCommandTimed("sc.exe",
+                $"failure {ServiceName} reset= 86400 actions= restart/5000/restart/10000/restart/30000",
+                3000);
+
+            int startExit = RunCommandTimed("sc.exe", $"start {ServiceName}", 6000);
+            Log($"sc.exe start exit code: {startExit}");
+            Thread.Sleep(1200);
+
+            // Verify the service actually started
+            string queryOut = RunCommandWithOutput("sc.exe", $"query {ServiceName}", 4000);
+            if (queryOut.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
             {
-                FileName = "sc.exe",
-                Arguments = $"query {ServiceName}",
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
-            using var queryProc = Process.Start(queryPsi);
-            if (queryProc != null)
-            {
-                string output = queryProc.StandardOutput.ReadToEnd();
-                queryProc.WaitForExit(4000);
-                if (output.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
-                {
-                    Log("sc.exe query confirmed ScriptRunnerAgent is RUNNING.");
-                    return true;
-                }
+                Log("Windows Service ScriptRunnerAgent is confirmed RUNNING.");
+                return true;
             }
+
+            Log($"Service query after start: {queryOut.Trim()}");
         }
         catch (Exception ex)
         {
@@ -534,6 +519,70 @@ try {{
         }
 
         return false;
+    }
+
+    private static int RunCommandTimed(string fileName, string arguments, int timeoutMs)
+    {
+        try
+        {
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = fileName,
+                    Arguments = arguments,
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                }
+            };
+            proc.Start();
+            if (!proc.WaitForExit(timeoutMs))
+            {
+                try { proc.Kill(); } catch { }
+                Log($"Process '{fileName} {arguments}' timed out after {timeoutMs} ms");
+                return -1;
+            }
+            return proc.ExitCode;
+        }
+        catch (Exception ex)
+        {
+            Log($"RunCommandTimed '{fileName}' error: {ex.Message}");
+            return -1;
+        }
+    }
+
+    private static string RunCommandWithOutput(string fileName, string arguments, int timeoutMs)
+    {
+        try
+        {
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = fileName,
+                    Arguments = arguments,
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                }
+            };
+            proc.Start();
+            // Read output asynchronously to avoid pipe deadlock
+            var outputTask = proc.StandardOutput.ReadToEndAsync();
+            if (!proc.WaitForExit(timeoutMs))
+            {
+                try { proc.Kill(); } catch { }
+                return string.Empty;
+            }
+            return outputTask.GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            Log($"RunCommandWithOutput '{fileName}' error: {ex.Message}");
+            return string.Empty;
+        }
     }
 
     private static void RegisterUserAutoStart(string targetExePath)

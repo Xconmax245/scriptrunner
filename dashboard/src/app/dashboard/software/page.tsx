@@ -41,8 +41,8 @@ export default async function SoftwarePage({
     isOnline: !!d.last_seen_at && now - new Date(d.last_seen_at).getTime() < 3 * 60 * 1000,
   }));
 
-  // Fetch all recent deployments from persistent deploymentStore
-  const allDeployments = await getAllDeployments();
+  // Fetch all recent deployments for this organization
+  const allDeployments = await getAllDeployments(admin.organizationId);
 
   const totalDeployments = allDeployments.length;
   const succeededCount = allDeployments.filter((d) => d.state === "succeeded").length;

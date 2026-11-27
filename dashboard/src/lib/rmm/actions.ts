@@ -6,7 +6,7 @@ import crypto from "crypto";
 import { createServiceClient } from "@/lib/supabase/server";
 import { requireAdmin, clientIp } from "@/lib/auth/authorization";
 
-const PACKAGE_BUCKET = process.env.PACKAGE_BUCKET ?? "software-packages";
+const PACKAGE_BUCKET = process.env.PACKAGE_BUCKET ?? "packages";
 const MAX_PACKAGE_BYTES = 512 * 1024 * 1024;
 
 const uuidRegex =

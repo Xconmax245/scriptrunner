@@ -5,20 +5,26 @@ import {
   retryDeployment,
   getDeploymentById,
 } from "@/lib/rmm/deploymentStore";
+import { requireAdmin, httpErrorResponse } from "@/lib/auth/authorization";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
-    const list = await getAllDeployments();
+    const admin = await requireAdmin();
+    const list = await getAllDeployments(admin.organizationId);
     return NextResponse.json({ deployments: list });
   } catch (error: any) {
+    if (error?.status) {
+      return httpErrorResponse(error);
+    }
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
+    const admin = await requireAdmin();
     const body = await req.json().catch(() => ({}));
     const { action, job_id } = body;
 
@@ -27,22 +33,28 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "cancel") {
-      const ok = await cancelDeployment(job_id);
+      const ok = await cancelDeployment(job_id, admin.organizationId);
       return NextResponse.json({ success: ok });
     }
 
     if (action === "retry") {
-      const ok = await retryDeployment(job_id);
+      const ok = await retryDeployment(job_id, admin.organizationId);
       return NextResponse.json({ success: ok });
     }
 
     if (action === "get") {
-      const job = await getDeploymentById(job_id);
+      const job = await getDeploymentById(job_id, admin.organizationId);
+      if (!job) {
+        return NextResponse.json({ error: "Deployment not found" }, { status: 404 });
+      }
       return NextResponse.json({ job });
     }
 
     return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
   } catch (error: any) {
+    if (error?.status) {
+      return httpErrorResponse(error);
+    }
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }

@@ -26,7 +26,7 @@ const corsHeaders = {
 };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const PACKAGE_BUCKET = process.env.PACKAGE_BUCKET || "software-packages";
+const PACKAGE_BUCKET = process.env.PACKAGE_BUCKET || "packages";
 const POLL_WINDOW_MS = 15_000;
 const POLL_INTERVAL_MS = 300;
 

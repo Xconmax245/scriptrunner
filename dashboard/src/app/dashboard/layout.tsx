@@ -51,15 +51,10 @@ export default async function DashboardLayout({
   }
 
   if (organizations.length === 0) {
-    const defaultOrgId = process.env.NEXT_PUBLIC_DEFAULT_ORG_ID || "00000000-0000-0000-0000-000000000001";
-    organizations = [
-      {
-        id: defaultOrgId,
-        name: "Acme Corp (Dev)",
-        slug: "acme-dev",
-        role: "owner",
-      },
-    ];
+    // The user is authenticated but has no organization membership.
+    // Redirect to a "no access" page rather than fabricating a fake org.
+    // This prevents client-side rendering of tenant data for unauthorized users.
+    redirect("/auth/sign-in?error=no_organization");
   }
 
   const userEmail = user.email || "admin@scriptrunner.internal";

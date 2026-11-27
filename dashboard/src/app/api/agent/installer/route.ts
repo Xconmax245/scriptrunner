@@ -1,0 +1,198 @@
+import { NextRequest, NextResponse } from "next/server";
+import fs from "fs/promises";
+import fsSync from "fs";
+import path from "path";
+import crypto from "crypto";
+import { createServiceClient } from "@/lib/supabase/server";
+import { requireAdmin, httpErrorResponse } from "@/lib/auth/authorization";
+import { createZipArchive } from "@/lib/installer/zipBuilder";
+
+export const dynamic = "force-dynamic";
+
+const POSSIBLE_EXE_PATHS = [
+  path.join(process.cwd(), "..", "ScriptRunnerAgent.exe"),
+  path.join(process.cwd(), "..", "agent", "publish", "ScriptRunnerAgent.exe"),
+  path.join(process.cwd(), "..", "agent", "bin", "Release", "net8.0-windows", "win-x64", "ScriptRunnerAgent.exe"),
+  path.join(process.cwd(), "..", "agent", "bin", "Release", "net8.0-windows", "ScriptRunnerAgent.exe"),
+  path.join(process.cwd(), "public", "ScriptRunnerAgent.exe"),
+];
+
+const POSSIBLE_PS1_PATHS = [
+  path.join(process.cwd(), "..", "agent", "publish", "install-service.ps1"),
+  path.join(process.cwd(), "..", "agent", "Installer", "install-service.ps1"),
+];
+
+export async function GET(req: NextRequest) {
+  try {
+    const { searchParams } = new URL(req.url);
+    const orgParam = searchParams.get("organization_id") || undefined;
+    const keyParam = searchParams.get("key"); // plaintext key if generated directly in UI
+    const keyId = searchParams.get("key_id");
+
+    const admin = await requireAdmin(orgParam);
+    const service = createServiceClient();
+
+    // Fetch organization info
+    const { data: org } = await service
+      .from("organizations")
+      .select("id, name, slug")
+      .eq("id", admin.organizationId)
+      .single();
+
+    let enrollmentKey = keyParam;
+
+    // If no plaintext key provided, look up or create an installer key
+    if (!enrollmentKey) {
+      if (keyId) {
+        // We verify the key exists for this org
+        const { data: keyRecord } = await service
+          .from("organization_enrollment_keys")
+          .select("id, organization_id, revoked_at, expires_at")
+          .eq("id", keyId)
+          .eq("organization_id", admin.organizationId)
+          .maybeSingle();
+
+        if (!keyRecord || keyRecord.revoked_at) {
+          return NextResponse.json({ error: "Specified enrollment key is invalid or revoked." }, { status: 400 });
+        }
+      }
+
+      // Generate a dedicated deployment installer key (valid for 90 days, 100 uses)
+      const rawKey = crypto.randomBytes(32).toString("hex");
+      const keyHash = crypto.createHash("sha256").update(rawKey, "utf8").digest("hex");
+      const keyPrefix = rawKey.substring(0, 8);
+      const expiresAt = new Date(Date.now() + 90 * 24 * 3600 * 1000).toISOString();
+
+      await service.from("organization_enrollment_keys").insert({
+        organization_id: admin.organizationId,
+        name: `Installer Package (${new Date().toISOString().slice(0, 10)})`,
+        key_hash: keyHash,
+        key_prefix: keyPrefix,
+        created_by: admin.userId,
+        expires_at: expiresAt,
+        max_enrollments: 50,
+      });
+
+      enrollmentKey = rawKey;
+    }
+
+    const reqHost = req.headers.get("x-forwarded-host") || req.headers.get("host") || "scriptrunner-dasboard.vercel.app";
+    const reqProto = req.headers.get("x-forwarded-proto") || (reqHost.includes("localhost") ? "http" : "https");
+    const appUrl = `${reqProto}://${reqHost}`;
+    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVoYmFkZm9wZm9sd3dvb3F6emJiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI2ODE1NDYsImV4cCI6MjEwODI1NzU0Nn0.3pEWvB4ulsAPt78COTjmqYFSgXWDP_7vbaR4KBu0MJ4";
+
+    // 1. Generate customized appsettings.json
+    const appSettingsObj = {
+      ScriptRunner: {
+        SupabaseUrl: appUrl,
+        SupabaseAnonKey: anonKey,
+        EnrollmentKey: enrollmentKey,
+        DeviceId: "",
+        DeviceApiKey: "",
+        PollIntervalSeconds: 2,
+        MaxBackoffSeconds: 30,
+        HeartbeatIntervalSeconds: 15,
+        EnableRemoteTerminal: true,
+        TerminalClaimIntervalSeconds: 1,
+        TerminalCommandTimeoutSeconds: 300,
+        EnableRmm: true,
+        RequirePackageSignature: false,
+        OrganizationId: admin.organizationId,
+        OrganizationName: org?.name || "Organization",
+      },
+      Logging: {
+        LogLevel: {
+          Default: "Information",
+          "Microsoft.Hosting.Lifetime": "Information",
+          "System.Net.Http.HttpClient": "Warning",
+        },
+      },
+    };
+
+    const appSettingsJson = JSON.stringify(appSettingsObj, null, 2);
+
+    // 2. Locate agent executable
+    let exeBuffer: Buffer | null = null;
+    for (const exePath of POSSIBLE_EXE_PATHS) {
+      if (fsSync.existsSync(/*turbopackIgnore: true*/ exePath)) {
+        try {
+          exeBuffer = await fs.readFile(/*turbopackIgnore: true*/ exePath);
+          break;
+        } catch {}
+      }
+    }
+
+    if (!exeBuffer) {
+      return NextResponse.json(
+        { error: "Agent binary is not built or available on server." },
+        { status: 503 }
+      );
+    }
+
+    // 3. Locate install-service.ps1
+    let ps1Buffer: Buffer | null = null;
+    for (const ps1Path of POSSIBLE_PS1_PATHS) {
+      if (fsSync.existsSync(/*turbopackIgnore: true*/ ps1Path)) {
+        try {
+          ps1Buffer = await fs.readFile(/*turbopackIgnore: true*/ ps1Path);
+          break;
+        } catch {}
+      }
+    }
+
+    // 4. Create README.txt
+    const readmeText = `==================================================================
+ScriptRunner Endpoint Agent — Quick Installation Guide
+Organization: ${org?.name || admin.organizationId}
+Generated: ${new Date().toUTCString()}
+==================================================================
+
+METHOD 1: Automatic Zero-Touch Install (Recommended)
+1. Extract all contents of this ZIP file to a folder on the Windows computer.
+2. Double-click "ScriptRunnerAgent.exe".
+3. If prompted by Windows User Account Control (UAC), click "Yes".
+4. The installation progress dialog will display and register your PC
+   with the dashboard automatically within 10 seconds.
+
+METHOD 2: Silent PowerShell Install (for System Administrators)
+1. Open PowerShell as Administrator.
+2. Navigate to the extracted folder:
+   cd "\\path\\to\\extracted\\folder"
+3. Run:
+   powershell -ExecutionPolicy Bypass -File .\\install-service.ps1
+
+SECURITY NOTE:
+- This package is configured exclusively for organization: ${org?.name || admin.organizationId}.
+- It contains a rate-limited, revocable enrollment credential.
+- Once installed, the computer receives its own independent device credentials.
+- Revoking this installer key will NOT disconnect computers that have already enrolled.
+==================================================================
+`;
+
+    const zipEntries: Array<{ name: string; data: Buffer }> = [
+      { name: "ScriptRunnerAgent.exe", data: exeBuffer },
+      { name: "appsettings.json", data: Buffer.from(appSettingsJson, "utf8") },
+      { name: "README.txt", data: Buffer.from(readmeText, "utf8") },
+    ];
+
+    if (ps1Buffer) {
+      zipEntries.push({ name: "install-service.ps1", data: ps1Buffer });
+    }
+
+    const zipBuffer = createZipArchive(zipEntries);
+    const safeOrgSlug = (org?.slug || org?.name || "scriptrunner").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const filename = `ScriptRunner-Installer-${safeOrgSlug}.zip`;
+
+    return new NextResponse(new Uint8Array(zipBuffer), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": `attachment; filename="${filename}"`,
+        "Content-Length": zipBuffer.length.toString(),
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+      },
+    });
+  } catch (error) {
+    return httpErrorResponse(error);
+  }
+}

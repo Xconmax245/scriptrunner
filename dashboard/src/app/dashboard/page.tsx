@@ -25,7 +25,9 @@ export default async function DashboardPage() {
       supabase
         .from("devices")
         .select("id, enrollment_status, last_seen_at")
-        .or(`organization_id.eq.${orgId},organization_id.eq.00000000-0000-0000-0000-000000000001,organization_id.is.null`),
+        // SECURITY: query strictly scoped to the verified organization.
+        // Do NOT use .or() with other org IDs or null — that leaks cross-org data.
+        .eq("organization_id", orgId),
       supabase
         .from("jobs")
         .select("id, state, created_at, device_id, devices(display_name)")
@@ -51,7 +53,8 @@ export default async function DashboardPage() {
         .limit(500),
       supabase
         .from("monitor_state")
-        .select("device_id, last_status")
+        .select("device_id, last_status, devices!inner(organization_id)")
+        .eq("devices.organization_id", orgId)
         .in("last_status", ["warning", "critical", "error"])
         .limit(1000),
     ]);

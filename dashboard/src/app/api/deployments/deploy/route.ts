@@ -1,17 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { storePackageFile, createDeployments, DetectionRule } from "@/lib/rmm/deploymentStore";
 import { createServiceClient } from "@/lib/supabase/server";
-import { getAuthenticatedUser } from "@/lib/auth/authorization";
+import { requireAdmin, httpErrorResponse } from "@/lib/auth/authorization";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
-    const user = await getAuthenticatedUser();
-    const adminUserId = user?.id || process.env.NEXT_PUBLIC_ADMIN_USER_ID || "fc09f0ab-04a7-4b2f-a323-3630736a176a";
-    const organizationId = process.env.DEFAULT_ORG_ID || "00000000-0000-0000-0000-000000000001";
-
     const formData = await req.formData();
+    const requestedOrgId = (formData.get("organization_id") as string | null) || undefined;
+    
+    // SECURITY: strictly authenticate the caller and ensure they are an admin of the org
+    const admin = await requireAdmin(requestedOrgId);
+    const adminUserId = admin.userId;
+    const organizationId = admin.organizationId;
+
     const file = formData.get("file") as File | null;
     const deviceIdsRaw = formData.get("device_ids");
     const customName = (formData.get("name") as string | null) || undefined;
@@ -47,7 +50,7 @@ export async function POST(req: NextRequest) {
 
     const supabase = createServiceClient();
 
-    // If "all_online" or empty, select enrolled devices
+    // Query enrolled devices strictly scoped to this organization
     const { data: devices } = await supabase
       .from("devices")
       .select("id, hostname, display_name, last_seen_at")
@@ -68,9 +71,13 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    if (deviceIds.length === 0) {
+    // Security check: ensure every targeted device belongs to this organization
+    const orgDeviceIds = new Set(allDevices.map((d) => d.id));
+    const validDeviceIds = deviceIds.filter((id) => orgDeviceIds.has(id));
+
+    if (validDeviceIds.length === 0) {
       return NextResponse.json(
-        { error: "No target devices selected or available for deployment." },
+        { error: "No target devices from your organization are selected or available for deployment." },
         { status: 400 }
       );
     }
@@ -85,7 +92,7 @@ export async function POST(req: NextRequest) {
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
 
-    // 1. Store package binary and extract metadata
+    // 1. Store package binary in Supabase Storage and database
     const storedPkg = await storePackageFile(buffer, file.name, {
       name: customName,
       version: customVersion,
@@ -93,16 +100,18 @@ export async function POST(req: NextRequest) {
       detectionRule: parsedDetectionRule,
       requiresReboot: rebootPolicy === "if_required" || rebootPolicy === "always",
       timeoutSeconds,
+      organizationId,
+      adminUserId,
     });
 
     // 2. Resolve target device hostnames
     const targetMap = new Map(allDevices.map((d) => [d.id, d.hostname || d.display_name || "Windows Host"]));
-    const targets = deviceIds.map((id) => ({
+    const targets = validDeviceIds.map((id) => ({
       deviceId: id,
       hostname: targetMap.get(id) || "Windows Host",
     }));
 
-    // 3. Create deployment jobs in store
+    // 3. Create deployment jobs in database
     const createdJobs = await createDeployments(storedPkg, targets, organizationId, adminUserId);
 
     // 4. Audit event
@@ -122,7 +131,7 @@ export async function POST(req: NextRequest) {
           file_size_bytes: file.size,
           sha256: storedPkg.sha256,
           target_count: targets.length,
-          target_device_ids: deviceIds,
+          target_device_ids: validDeviceIds,
         },
       });
     } catch {}
@@ -134,6 +143,9 @@ export async function POST(req: NextRequest) {
       jobs: createdJobs,
     });
   } catch (error: any) {
+    if (error?.status) {
+      return httpErrorResponse(error);
+    }
     console.error("Direct software deployment failed:", error);
     return NextResponse.json(
       { error: error.message || "Failed to initiate software deployment." },

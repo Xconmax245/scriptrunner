@@ -15,6 +15,7 @@ const createSchema = z.object({
   organization_id: z.string().uuid(),
   name: z.string().min(1).max(120),
   expires_in_hours: z.number().int().min(1).max(24 * 365).optional(),
+  max_enrollments: z.number().int().min(1).max(100000).optional(),
 });
 
 export async function GET(req: NextRequest) {
@@ -25,7 +26,7 @@ export async function GET(req: NextRequest) {
 
     const { data, error } = await service
       .from("organization_enrollment_keys")
-      .select("id, name, key_prefix, created_at, expires_at, revoked_at, last_used_at, use_count")
+      .select("id, name, key_prefix, created_at, expires_at, revoked_at, last_used_at, use_count, max_enrollments")
       .eq("organization_id", admin.organizationId)
       .order("created_at", { ascending: false });
 
@@ -86,8 +87,9 @@ export async function POST(req: NextRequest) {
         key_prefix: keyPrefix,
         created_by: admin.userId,
         expires_at: expiresAt,
+        max_enrollments: parsed.data.max_enrollments || null,
       })
-      .select("id, name, key_prefix, created_at, expires_at")
+      .select("id, name, key_prefix, created_at, expires_at, max_enrollments")
       .single();
 
     if (error || !created) {

@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import fs from "fs/promises";
-import fsSync from "fs";
-import path from "path";
-import { getAllDeployments, getPackageFilePath } from "@/lib/rmm/deploymentStore";
+import { createServiceClient } from "@/lib/supabase/server";
+import { getAuthenticatedUser } from "@/lib/auth/authorization";
 
 export const dynamic = "force-dynamic";
+
+const PACKAGE_BUCKET = process.env.PACKAGE_BUCKET || "packages";
 
 export async function GET(
   req: NextRequest,
@@ -12,52 +12,63 @@ export async function GET(
 ) {
   try {
     const { id } = await params;
-    const { searchParams } = new URL(req.url);
-    const token = searchParams.get("token");
+    const supabase = createServiceClient();
 
-    const deployments = await getAllDeployments();
-    const matchingJob = deployments.find(
-      (j) => j.package_id === id || j.id === id
-    );
+    // Check user authentication if from dashboard
+    const user = await getAuthenticatedUser();
 
-    if (!matchingJob) {
+    // Find the package version or deployment job by id
+    let { data: version } = await supabase
+      .from("software_package_versions")
+      .select("id, organization_id, storage_path, package_format, version")
+      .eq("id", id)
+      .maybeSingle();
+
+    if (!version) {
+      // Maybe id is a deployment_job id
+      const { data: job } = await supabase
+        .from("deployment_jobs")
+        .select("id, organization_id, package_version_id, software_package_versions (id, organization_id, storage_path, package_format, version)")
+        .eq("id", id)
+        .maybeSingle();
+
+      if (job?.software_package_versions) {
+        version = Array.isArray(job.software_package_versions)
+          ? job.software_package_versions[0]
+          : (job.software_package_versions as any);
+      }
+    }
+
+    if (!version || !version.storage_path) {
       return new NextResponse("Package not found", { status: 404 });
     }
 
-    if (token && matchingJob.download_token && token !== matchingJob.download_token) {
-      return new NextResponse("Unauthorized download token", { status: 403 });
+    // If an authenticated user is requesting this, enforce that they belong to the organization
+    if (user) {
+      const { data: member } = await supabase
+        .from("organization_members")
+        .select("role")
+        .eq("organization_id", version.organization_id)
+        .eq("user_id", user.id)
+        .maybeSingle();
+
+      if (!member) {
+        return new NextResponse("Forbidden: Package belongs to another organization", { status: 403 });
+      }
     }
 
-    const filePath = await getPackageFilePath(matchingJob.storage_path);
-    if (!filePath || !fsSync.existsSync(filePath)) {
-      return new NextResponse("Package binary missing from repository", { status: 404 });
+    // Generate a short-lived 15-minute signed download URL
+    const { data: signed, error: signErr } = await supabase.storage
+      .from(PACKAGE_BUCKET)
+      .createSignedUrl(version.storage_path, 900);
+
+    if (signErr || !signed?.signedUrl) {
+      console.error("Failed to generate signed package URL:", signErr?.message);
+      return new NextResponse("Failed to generate download URL", { status: 500 });
     }
 
-    const stat = await fs.stat(filePath);
-    const fileStream = fsSync.createReadStream(filePath);
-
-    // ReadableStream from Node read stream
-    const webStream = new ReadableStream({
-      start(controller) {
-        fileStream.on("data", (chunk) => controller.enqueue(chunk));
-        fileStream.on("end", () => controller.close());
-        fileStream.on("error", (err) => controller.error(err));
-      },
-      cancel() {
-        fileStream.destroy();
-      },
-    });
-
-    const headers = new Headers();
-    headers.set("Content-Type", "application/octet-stream");
-    headers.set("Content-Length", stat.size.toString());
-    headers.set("ETag", matchingJob.sha256);
-    headers.set("Content-Disposition", `attachment; filename="${matchingJob.file_name}"`);
-
-    return new NextResponse(webStream, {
-      status: 200,
-      headers,
-    });
+    // Redirect to the private signed Supabase Storage URL
+    return NextResponse.redirect(signed.signedUrl, 307);
   } catch (error: any) {
     console.error("Error serving package download:", error);
     return new NextResponse(error.message || "Download error", { status: 500 });

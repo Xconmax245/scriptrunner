@@ -18,6 +18,7 @@ import {
   Package,
   Rocket,
   FolderTree,
+  Download,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { useRouter } from "next/navigation";
@@ -38,6 +39,7 @@ interface SidebarProps {
 
 const navItems = [
   { href: "/dashboard", label: "Overview", icon: LayoutDashboard, exact: true },
+  { href: "/dashboard/downloads", label: "Downloads", icon: Download },
   { href: "/dashboard/terminal", label: "Terminal", icon: Terminal },
   { href: "/dashboard/devices", label: "Devices", icon: Monitor },
   { href: "/dashboard/monitoring", label: "Monitoring", icon: Activity },
