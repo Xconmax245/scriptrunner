@@ -83,4 +83,15 @@ CREATE POLICY members_select ON public.organization_members
         OR public.auth_has_role(organization_id, 'auditor')
     );
 
+-- The dashboard governance form uses upsert(). PostgREST implements that as
+-- INSERT ... ON CONFLICT DO UPDATE, which needs both INSERT and UPDATE
+-- policies. Only owners may change organization settings.
+DROP POLICY IF EXISTS settings_insert ON public.organization_settings;
+CREATE POLICY settings_insert ON public.organization_settings
+    FOR INSERT TO authenticated
+    WITH CHECK (
+        NOT public.auth_is_device()
+        AND public.auth_has_role(organization_id, 'owner')
+    );
+
 COMMIT;
