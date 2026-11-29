@@ -1,4 +1,4 @@
-import { createClient } from "@/lib/supabase/server";
+import { createServiceClient } from "@/lib/supabase/server";
 import { redirect } from "next/navigation";
 import { adminPageContext } from "@/lib/rmm/page-auth";
 import { formatDistanceToNow, format } from "date-fns";
@@ -34,32 +34,26 @@ export default async function SettingsPage({
   searchParams: Promise<{ error?: string }>;
 }) {
   const { error } = await searchParams;
+  // adminPageContext has already authenticated the user and verified that they
+  // are an owner/administrator of admin.organizationId. All queries below use
+  // the service client but are strictly scoped to that verified organization.
   const admin = await adminPageContext("/dashboard/settings");
-  const supabase = await createClient();
-
-  let user: { id: string } | null = null;
-  try {
-    const { data } = await supabase.auth.getUser();
-    user = data.user;
-  } catch {}
+  const supabase = createServiceClient();
 
   let member: MemberWithOrganization | null = null;
-
-  if (user) {
-    try {
-      const { data: memberData } = await supabase
-        .from("organization_members")
-        .select("role, organization:organizations(id, name, slug, created_at)")
-        .eq("user_id", user.id)
-        .eq("organization_id", admin.organizationId)
-        .single();
-      member = memberData as unknown as MemberWithOrganization | null;
-    } catch {}
-  }
+  try {
+    const { data: memberData } = await supabase
+      .from("organization_members")
+      .select("role, organization:organizations(id, name, slug, created_at)")
+      .eq("user_id", admin.userId)
+      .eq("organization_id", admin.organizationId)
+      .single();
+    member = memberData as unknown as MemberWithOrganization | null;
+  } catch {}
 
   const org = member?.organization;
   if (!org) {
-    redirect("/auth/sign-in?error=no_organization");
+    redirect("/no-access?reason=no_organization");
   }
 
   const { data: settingsData } = await supabase
@@ -307,7 +301,7 @@ export default async function SettingsPage({
               </thead>
               <tbody>
                 {members?.map((m) => {
-                  const isCurrentUser = Boolean(user && m.user_id === user.id);
+                  const isCurrentUser = m.user_id === admin.userId;
                   return (
                     <tr key={m.id}>
                       <td>

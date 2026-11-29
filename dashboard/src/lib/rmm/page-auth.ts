@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { requireAdmin, type AdminContext } from "@/lib/auth/authorization";
+import { HttpError, requireAdmin, type AdminContext } from "@/lib/auth/authorization";
 
 /**
  * Page-level guard for RMM screens. Unauthenticated or non-administrator users
@@ -9,8 +9,15 @@ import { requireAdmin, type AdminContext } from "@/lib/auth/authorization";
 export async function adminPageContext(nextPath: string): Promise<AdminContext> {
   try {
     return await requireAdmin();
-  } catch {
-    redirect(`/auth/sign-in?returnUrl=${encodeURIComponent(nextPath)}`);
+  } catch (error) {
+    // Unauthenticated users go to sign-in; authenticated users who lack admin
+    // membership go to /no-access. Sending the latter to /auth/sign-in would
+    // bounce them straight back here (middleware redirects signed-in users
+    // away from auth pages) and cause an infinite redirect loop.
+    if (error instanceof HttpError && error.status === 401) {
+      redirect(`/auth/sign-in?returnUrl=${encodeURIComponent(nextPath)}`);
+    }
+    redirect(`/no-access?reason=admin_required&returnUrl=${encodeURIComponent(nextPath)}`);
   }
 }
 
@@ -25,8 +32,11 @@ export async function adminPageContextForOrganization(
 ): Promise<AdminContext> {
   try {
     return await requireAdmin(organizationId);
-  } catch {
-    redirect(`/auth/sign-in?returnUrl=${encodeURIComponent(nextPath)}`);
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 401) {
+      redirect(`/auth/sign-in?returnUrl=${encodeURIComponent(nextPath)}`);
+    }
+    redirect(`/no-access?reason=admin_required&returnUrl=${encodeURIComponent(nextPath)}`);
   }
 }
 

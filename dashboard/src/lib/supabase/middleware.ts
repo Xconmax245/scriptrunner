@@ -67,6 +67,20 @@ export async function updateSession(request: NextRequest) {
   } else {
     // Authenticated user attempting to visit auth pages (e.g. /auth/sign-in)
     if (isAuthRoute) {
+      // An error such as error=no_organization means the session is valid but
+      // authorization failed. Send it to /no-access, not back to the dashboard
+      // and not to sign-in again, so the two guards cannot bounce forever.
+      const authError = request.nextUrl.searchParams.get("error");
+      if (authError) {
+        const noAccessUrl = new URL("/no-access", request.url);
+        noAccessUrl.searchParams.set("reason", authError);
+        const redirectResponse = NextResponse.redirect(noAccessUrl);
+        supabaseResponse.cookies.getAll().forEach(cookie => {
+          redirectResponse.cookies.set(cookie.name, cookie.value, cookie);
+        });
+        return redirectResponse;
+      }
+
       const returnUrl = request.nextUrl.searchParams.get("returnUrl");
       const targetPath = returnUrl && returnUrl.startsWith("/dashboard") ? returnUrl : "/dashboard";
       const redirectResponse = NextResponse.redirect(new URL(targetPath, request.url));

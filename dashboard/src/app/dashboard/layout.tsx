@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { TopBar } from "@/components/layout/TopBar";
 import { AOSProvider } from "@/components/layout/AOSProvider";
@@ -35,16 +35,22 @@ export default async function DashboardLayout({
 
   let memberships: MembershipRow[] = [];
   if (user) {
-    try {
-      const { data } = await supabase
-        .from("organization_members")
-        .select("organization_id, role, organizations(id, name, slug)")
-        .eq("user_id", user.id)
-        .order("created_at", { ascending: true });
-      memberships = data ?? [];
-    } catch {
-      // Ignore query error
+    // Resolve the signed-in user's own memberships with the server-side client.
+    // The user-scoped query depends on the organization_members RLS policy; if
+    // that policy is misconfigured the query fails and the layout would treat a
+    // valid member as having no organization (which used to cause a redirect
+    // loop). The service client bypasses RLS, and the filter below scopes it to
+    // exactly the authenticated user's ID — never another tenant's data.
+    const service = createServiceClient();
+    const { data, error } = await service
+      .from("organization_members")
+      .select("organization_id, role, organizations(id, name, slug)")
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: true });
+    if (error) {
+      console.error("Dashboard membership lookup failed:", error.message);
     }
+    memberships = (data ?? []) as MembershipRow[];
   }
 
   const organizations: OrganizationOption[] = memberships
@@ -65,10 +71,10 @@ export default async function DashboardLayout({
   }
 
   if (organizations.length === 0) {
-    // The user is authenticated but has no organization membership.
-    // Redirect to a "no access" page rather than fabricating a fake org.
-    // This prevents client-side rendering of tenant data for unauthorized users.
-    redirect("/auth/sign-in?error=no_organization");
+    // The user is authenticated but has no organization membership. Send them
+    // to a real page instead of /auth/sign-in: middleware redirects signed-in
+    // users away from auth routes, which would create a redirect loop.
+    redirect("/no-access?reason=no_organization");
   }
 
   const userEmail = user.email || "admin@scriptrunner.internal";

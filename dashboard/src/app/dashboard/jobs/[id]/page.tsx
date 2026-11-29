@@ -1,4 +1,6 @@
-import { createClient } from "@/lib/supabase/server";
+import { createServiceClient } from "@/lib/supabase/server";
+import { getAuthenticatedUser, requireMember } from "@/lib/auth/authorization";
+import { notFound, redirect } from "next/navigation";
 import { JobStateBadge } from "@/components/jobs/JobStateBadge";
 import { JobDetailsClient } from "@/components/jobs/JobDetailsClient";
 import { formatDistanceToNow, format } from "date-fns";
@@ -13,12 +15,28 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 
 export default async function JobDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const supabase = await createClient();
+  const user = await getAuthenticatedUser();
+  if (!user) {
+    redirect(`/auth/sign-in?returnUrl=${encodeURIComponent(`/dashboard/jobs/${id}`)}`);
+  }
+
+  // The job's organization is only known after the lookup, so authorization is
+  // checked against that exact organization. A non-member gets the same 404 as
+  // a missing job, so job existence is not exposed across tenants.
+  const supabase = createServiceClient();
   const { data: job } = await supabase
     .from("jobs")
     .select("*, devices(display_name, hostname)")
     .eq("id", id)
     .single();
+
+  if (job) {
+    try {
+      await requireMember(job.organization_id);
+    } catch {
+      notFound();
+    }
+  }
 
   if (!job) {
     return (

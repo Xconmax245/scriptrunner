@@ -129,6 +129,44 @@ export async function requireAdmin(organizationId?: string): Promise<AdminContex
 }
 
 /**
+ * Require the authenticated user to be a member (any role) of the specified
+ * organization. Used for read-only pages that every tenant role may view.
+ */
+export async function requireMember(organizationId?: string): Promise<MemberContext> {
+  const user = await requireUser();
+  const service = createServiceClient();
+
+  let query = service
+    .from("organization_members")
+    .select("organization_id, role, created_at")
+    .eq("user_id", user.id)
+    .in("role", ["owner", "administrator", "operator", "auditor"]);
+
+  if (organizationId) {
+    query = query.eq("organization_id", organizationId);
+  }
+
+  const { data, error } = await query.order("created_at", { ascending: true }).limit(1);
+
+  if (error) {
+    console.error("requireMember membership query failed:", error.message);
+    throw new HttpError(403, "Access denied. Could not verify organization membership.");
+  }
+
+  const membership = data?.[0] as { organization_id: string; role: MemberRole } | undefined;
+
+  if (!membership) {
+    throw new HttpError(403, "Access denied. Organization membership required.");
+  }
+
+  return {
+    userId: user.id,
+    organizationId: membership.organization_id,
+    role: membership.role,
+  };
+}
+
+/**
  * Require the authenticated user to be at least an operator in the specified
  * organization. Operators can submit jobs but cannot manage devices or keys.
  *
