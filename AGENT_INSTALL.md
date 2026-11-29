@@ -4,6 +4,57 @@ This guide covers installing, enrolling, verifying, and removing the ScriptRunne
 
 ---
 
+## 0. Silent / Unattended Installation
+
+The customer-specific `ScriptRunnerSetup.exe` (the published agent executable, renamed) installs with **no wizard, no progress window, no console window and no user input**. It requests normal Windows UAC elevation, registers the Windows Service, enrolls the device with the organization, and exits with a Windows Installer compatible code.
+
+```powershell
+# Default behaviour is already silent:
+.\ScriptRunnerSetup.exe
+
+# Explicit silent switches (MSI-style switches are accepted):
+.\ScriptRunnerSetup.exe /quiet /norestart
+.\ScriptRunnerSetup.exe /qn /norestart
+
+# Unattended install with a customer-specific configuration file:
+.\ScriptRunnerSetup.exe /quiet /config="C:\Deploy\ScriptRunner\appsettings.json"
+
+# Silent upgrade / reinstall (default: keeps the existing device identity):
+.\ScriptRunnerSetup.exe /quiet
+
+# Force a brand-new device registration (creates a second device record):
+.\ScriptRunnerSetup.exe /quiet /freshidentity
+
+# Silent uninstall:
+.\ScriptRunnerSetup.exe /uninstall /quiet
+.\ScriptRunnerSetup.exe /uninstall /quiet /keepstate
+```
+
+### Configuration and secrets
+
+- Endpoint and enrollment configuration is read from `appsettings.json` next to the setup executable, or from the file passed with `/config=`.
+- Enrollment credentials are **never** accepted as command-line arguments, so they cannot leak through the process command line, task schedulers or deployment tool logs.
+- The enrollment key and the returned device credential are never written to `installer.log`. The installed `appsettings.json` and the state folder are ACL-restricted to Administrators, SYSTEM and the service account.
+- Reinstalling or upgrading preserves `device.json`, so repeated installations do not create duplicate device registrations. Use `/freshidentity` only when a new registration is intended.
+
+### Logging and exit codes
+
+All installer output goes to `C:\ProgramData\ScriptRunner\Logs\installer.log` (start/completion, agent version, service result, enrollment result, failure reason and error code).
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | Installation/uninstall completed; service running |
+| 2 | Unsupported command line |
+| 5 | Administrator privileges required or UAC declined |
+| 1603 | Fatal installation error (binary, configuration or service registration/start) |
+| 3010 | Reboot required (reserved; the installer never reboots) |
+
+If the enrollment call cannot reach the backend, installation still succeeds locally and the log records the warning; the service retries enrollment in the background. When enrollment succeeds during setup, a heartbeat is sent before the installer exits so the device appears in the dashboard immediately.
+
+There is no WiX bundle or MSI project in this repository: `ScriptRunnerSetup.exe` is the bootstrapper and performs the silent install itself. It accepts `/quiet`, `/qn`, `/norestart` and `/config=` so an external MSI or deployment wrapper can call it without interactive UI.
+
+---
+
 ## 1. System Requirements
 
 - **Operating System**: Windows 11, Windows 10 (Build 1809+), or Windows Server 2019 / 2022 (x64 architecture).

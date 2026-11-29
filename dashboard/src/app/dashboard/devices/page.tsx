@@ -27,7 +27,7 @@ export default async function DevicesPage() {
     const { data } = await supabase
       .from("devices")
       .select("*")
-      .or(`organization_id.eq.${orgId},organization_id.eq.00000000-0000-0000-0000-000000000001,organization_id.is.null`)
+      .eq("organization_id", orgId)
       .order("created_at", { ascending: false });
     devices = data ?? [];
   } catch {
@@ -39,15 +39,18 @@ export default async function DevicesPage() {
   const now = Date.now();
   const onlineThresholdMs = 90 * 1000;
 
-  const devicesWithStatus = devices.map((d) => ({
-    ...d,
-    service_status: d.service_status ?? (d as any).metadata?.service_status ?? "running",
-    is_elevated: d.is_elevated ?? (d as any).metadata?.is_elevated ?? false,
-    isOnline:
-      d.enrollment_status === "enrolled" &&
-      !!d.last_seen_at &&
-      now - new Date(d.last_seen_at).getTime() < onlineThresholdMs,
-  }));
+  const devicesWithStatus = devices.map((d) => {
+    const meta = (d.metadata ?? {}) as { service_status?: string; is_elevated?: boolean };
+    return {
+      ...d,
+      service_status: d.service_status ?? meta.service_status ?? "running",
+      is_elevated: d.is_elevated ?? meta.is_elevated ?? false,
+      isOnline:
+        d.enrollment_status === "enrolled" &&
+        !!d.last_seen_at &&
+        now - new Date(d.last_seen_at).getTime() < onlineThresholdMs,
+    };
+  });
 
   const enrolledCount = devicesWithStatus.filter(
     (d) => d.enrollment_status === "enrolled"

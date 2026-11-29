@@ -424,14 +424,16 @@ export async function getPendingDeploymentsCount(deviceId: string): Promise<numb
   return count || 0;
 }
 
-export async function claimNextDeployment(deviceId: string, baseUrl = "http://localhost:3000"): Promise<any | null> {
+export async function claimNextDeployment(
+  deviceId: string
+): Promise<(DeploymentJobRecord & { download_url: string | null }) | null> {
   const supabase = createServiceClient();
   const { data, error } = await supabase.rpc("rmm_claim_deployment", {
     p_device_id: deviceId,
   });
 
   if (error || !data) return null;
-  const job = Array.isArray(data) ? data[0] : data;
+  const job = (Array.isArray(data) ? data[0] : data) as DeploymentJobRecord;
   if (!job) return null;
 
   const { data: signed } = await supabase.storage
@@ -440,7 +442,10 @@ export async function claimNextDeployment(deviceId: string, baseUrl = "http://lo
 
   return {
     ...job,
-    download_url: signed?.signedUrl ?? `${baseUrl}/api/packages/download/${job.package_version_id}`,
+    // The agent must always download via a short-lived signed Storage URL. The
+    // authenticated dashboard download route is not an agent transport and was
+    // previously an unauthenticated fallback.
+    download_url: signed?.signedUrl ?? null,
   };
 }
 
@@ -456,7 +461,7 @@ export async function updateDeploymentProgress(
   }
 ): Promise<DeploymentJobRecord | null> {
   const supabase = createServiceClient();
-  const updatePayload: Record<string, any> = {
+  const updatePayload: Record<string, unknown> = {
     updated_at: new Date().toISOString(),
   };
 
@@ -532,7 +537,7 @@ export async function retryDeployment(jobId: string, organizationId?: string): P
   return !error;
 }
 
-export async function getPackageFilePath(storagePath: string): Promise<string | null> {
+export async function getPackageFilePath(): Promise<string | null> {
   // Backwards compatibility helper
   return null;
 }
@@ -560,7 +565,7 @@ export async function getAllDeployments(organizationId?: string): Promise<Deploy
   const { data, error } = await query;
   if (error || !data) return [];
 
-  return data.map((row: any) => {
+  return data.map((row) => {
     const version = row.software_package_versions;
     const pkg = version?.software_packages;
     const device = row.devices;

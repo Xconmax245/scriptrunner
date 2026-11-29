@@ -1,23 +1,27 @@
 import { createServiceClient } from "@/lib/supabase/server";
+import { adminPageContext } from "@/lib/rmm/page-auth";
 import { NewJobForm } from "@/components/jobs/NewJobForm";
 import { PageTransition } from "@/components/layout/PageTransition";
+import type { Database } from "@/types/database";
+
+type DeviceRow = Database["public"]["Tables"]["devices"]["Row"];
+type DeviceSummary = Pick<
+  DeviceRow,
+  "id" | "display_name" | "hostname" | "operating_system" | "last_seen_at" | "enrollment_status"
+>;
+type OrgSettings = Pick<
+  Database["public"]["Tables"]["organization_settings"]["Row"],
+  "default_timeout_secs" | "default_expiry_secs" | "max_script_bytes"
+>;
 
 export const metadata = { title: "New Job" };
 
 export default async function NewJobPage() {
+  const admin = await adminPageContext("/dashboard/jobs/new");
   const supabase = createServiceClient();
+  const orgId = admin.organizationId;
 
-  let orgId = process.env.DEFAULT_ORG_ID ?? "00000000-0000-0000-0000-000000000001";
-  try {
-    const { data: orgs } = await supabase
-      .from("organizations")
-      .select("id")
-      .order("created_at", { ascending: true })
-      .limit(1);
-    if (orgs && orgs.length > 0) orgId = orgs[0].id;
-  } catch {}
-
-  let devices: any[] = [];
+  let devices: DeviceSummary[] = [];
   try {
     const { data } = await supabase
       .from("devices")
@@ -30,14 +34,14 @@ export default async function NewJobPage() {
 
   const now = Date.now();
   const onlineThresholdMs = 5 * 60 * 1000;
-  const devicesWithStatus = devices.map((d: any) => ({
+  const devicesWithStatus = devices.map((d) => ({
     ...d,
     isOnline:
       !!d.last_seen_at &&
       now - new Date(d.last_seen_at).getTime() < onlineThresholdMs,
   }));
 
-  let settings: any = null;
+  let settings: OrgSettings | null = null;
   try {
     const { data } = await supabase
       .from("organization_settings")

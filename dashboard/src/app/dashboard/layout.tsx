@@ -4,6 +4,21 @@ import { Sidebar } from "@/components/layout/Sidebar";
 import { TopBar } from "@/components/layout/TopBar";
 import { AOSProvider } from "@/components/layout/AOSProvider";
 
+interface MembershipRow {
+  role: string;
+  organizations:
+    | { id: string; name: string; slug: string }
+    | { id: string; name: string; slug: string }[]
+    | null;
+}
+
+interface OrganizationOption {
+  id: string;
+  name: string;
+  slug: string;
+  role: string;
+}
+
 export default async function DashboardLayout({
   children,
 }: {
@@ -18,7 +33,7 @@ export default async function DashboardLayout({
     // Ignore auth error
   }
 
-  let memberships: any[] = [];
+  let memberships: MembershipRow[] = [];
   if (user) {
     try {
       const { data } = await supabase
@@ -32,19 +47,18 @@ export default async function DashboardLayout({
     }
   }
 
-  let organizations =
-    memberships
-      ?.map((m: any) => {
-        const org = Array.isArray(m.organizations) ? m.organizations[0] : m.organizations;
-        if (!org) return null;
-        return {
-          id: org.id as string,
-          name: org.name as string,
-          slug: org.slug as string,
-          role: m.role || "owner",
-        };
-      })
-      .filter((o: any): o is { id: string; name: string; slug: string; role: any } => Boolean(o)) ?? [];
+  const organizations: OrganizationOption[] = memberships
+    .map((m) => {
+      const org = Array.isArray(m.organizations) ? m.organizations[0] : m.organizations;
+      if (!org) return null;
+      return {
+        id: org.id,
+        name: org.name,
+        slug: org.slug,
+        role: m.role || "owner",
+      };
+    })
+    .filter((o): o is OrganizationOption => Boolean(o));
 
   if (!user) {
     redirect("/auth/sign-in");

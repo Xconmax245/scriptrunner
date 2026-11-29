@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, Pause, Play, ShieldOff, Loader2 } from "lucide-react";
 import type { EnrollmentStatus } from "@/types/database";
-import { DeviceLifecycleModal, LifecycleAction } from "./DeviceLifecycleModal";
+import { DeviceLifecycleModal } from "./DeviceLifecycleModal";
 
 interface Props {
   deviceId: string;

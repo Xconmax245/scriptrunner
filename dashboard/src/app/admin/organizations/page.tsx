@@ -20,16 +20,25 @@ export default async function AdminOrganizationsPage() {
     `)
     .order("created_at", { ascending: false });
 
-  const initialOrgs: OrgItem[] = (orgs || []).map((o: any) => ({
-    id: o.id,
-    name: o.name,
-    slug: o.slug,
-    status: o.status || "active",
-    created_at: o.created_at,
-    suspended_at: o.suspended_at,
-    suspension_reason: o.suspension_reason,
-    subscriptions: Array.isArray(o.subscriptions) ? o.subscriptions[0] : o.subscriptions,
-  }));
+  const initialOrgs: OrgItem[] = (orgs || []).map((o) => {
+    const subscription = Array.isArray(o.subscriptions) ? o.subscriptions[0] : o.subscriptions;
+    const plan = subscription
+      ? Array.isArray(subscription.subscription_plans)
+        ? subscription.subscription_plans[0]
+        : subscription.subscription_plans
+      : null;
+
+    return {
+      id: o.id,
+      name: o.name,
+      slug: o.slug,
+      status: o.status || "active",
+      created_at: o.created_at,
+      suspended_at: o.suspended_at,
+      suspension_reason: o.suspension_reason,
+      subscriptions: subscription ? { ...subscription, subscription_plans: plan ?? null } : null,
+    };
+  });
 
   return (
     <div>

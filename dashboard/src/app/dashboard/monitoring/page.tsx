@@ -5,6 +5,13 @@ import { Notice } from "@/components/rmm/Notice";
 import { PageTransition } from "@/components/layout/PageTransition";
 import { Activity, Plus, Trash2 } from "lucide-react";
 
+interface MonitorStateRow {
+  monitor_id: string;
+  last_status: string | null;
+  last_message: string | null;
+  last_run_at: string | null;
+}
+
 export const metadata = { title: "Monitoring" };
 export const dynamic = "force-dynamic";
 
@@ -35,12 +42,12 @@ export default async function MonitoringPage({
       .order("name"),
   ]);
 
-  const monitorIds = (monitors ?? []).map((m: any) => m.id);
+  const monitorIds = (monitors ?? []).map((m) => m.id);
   const { data: states } = monitorIds.length
     ? await supabase.from("monitor_state").select("*").in("monitor_id", monitorIds)
-    : { data: [] as any[] };
+    : { data: [] as MonitorStateRow[] };
 
-  const stateByMonitor = new Map<string, any[]>();
+  const stateByMonitor = new Map<string, MonitorStateRow[]>();
   for (const state of states ?? []) {
     const list = stateByMonitor.get(state.monitor_id) ?? [];
     list.push(state);
@@ -49,12 +56,12 @@ export default async function MonitoringPage({
 
   const deviceName = (id: string | null) => {
     if (!id) return "All devices";
-    const device = (devices ?? []).find((d: any) => d.id === id);
+    const device = (devices ?? []).find((d) => d.id === id);
     return device?.hostname ?? device?.display_name ?? id;
   };
 
   const groupName = (id: string | null) =>
-    (groups ?? []).find((g: any) => g.id === id)?.name ?? "Unknown group";
+    (groups ?? []).find((g) => g.id === id)?.name ?? "Unknown group";
 
   return (
     <PageTransition>
@@ -106,7 +113,7 @@ export default async function MonitoringPage({
                 <label className="label" htmlFor="monitor-device">Device (for device scope)</label>
                 <select id="monitor-device" name="device_id" className="input" defaultValue="">
                   <option value="">—</option>
-                  {(devices ?? []).map((d: any) => (
+                  {(devices ?? []).map((d) => (
                     <option key={d.id} value={d.id}>{d.hostname ?? d.display_name}</option>
                   ))}
                 </select>
@@ -115,7 +122,7 @@ export default async function MonitoringPage({
                 <label className="label" htmlFor="monitor-group">Group (for group scope)</label>
                 <select id="monitor-group" name="group_id" className="input" defaultValue="">
                   <option value="">—</option>
-                  {(groups ?? []).map((g: any) => <option key={g.id} value={g.id}>{g.name}</option>)}
+                  {(groups ?? []).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
                 </select>
               </div>
               <div>
@@ -193,9 +200,11 @@ export default async function MonitoringPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {(monitors ?? []).map((monitor: any) => {
+                  {(monitors ?? []).map((monitor) => {
                     const current = stateByMonitor.get(monitor.id) ?? [];
-                    const failing = current.filter((s) => ["warning", "critical", "error"].includes(s.last_status));
+                    const failing = current.filter((s) =>
+                      ["warning", "critical", "error"].includes(s.last_status ?? "")
+                    );
                     return (
                       <tr key={monitor.id}>
                         <td style={{ fontWeight: 600 }}>{monitor.name}</td>

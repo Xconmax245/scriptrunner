@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { createServiceClient } from "@/lib/supabase/server";
-import { Building2, Monitor, CreditCard, ShieldCheck, ArrowRight, AlertTriangle, Users } from "lucide-react";
+import { Building2, Monitor, CreditCard, ShieldCheck, ArrowRight } from "lucide-react";
 
 export const metadata = { title: "Super Admin Platform Overview" };
 export const dynamic = "force-dynamic";
@@ -124,9 +124,12 @@ export default async function SuperAdminOverviewPage() {
                 </tr>
               </thead>
               <tbody>
-                {(orgs || []).map((o: any) => {
+                {(orgs || []).map((o) => {
                   const sub = Array.isArray(o.subscriptions) ? o.subscriptions[0] : o.subscriptions;
-                  const plan = sub?.subscription_plans?.name || "Enterprise";
+                  const subPlan = Array.isArray(sub?.subscription_plans)
+                    ? sub.subscription_plans[0]
+                    : sub?.subscription_plans;
+                  const plan = subPlan?.name || "Enterprise";
                   const limit = sub?.device_limit ?? 10000;
                   const isSuspended = o.status === "suspended";
 
@@ -188,8 +191,9 @@ export default async function SuperAdminOverviewPage() {
                 </tr>
               </thead>
               <tbody>
-                {(recentEvents || []).map((ev: any) => {
-                  const orgName = (ev.organizations as any)?.name || ev.organization_id?.slice(0, 8);
+                {(recentEvents || []).map((ev) => {
+                  const eventOrg = Array.isArray(ev.organizations) ? ev.organizations[0] : ev.organizations;
+                  const orgName = eventOrg?.name || ev.organization_id?.slice(0, 8);
                   return (
                     <tr key={ev.id}>
                       <td>

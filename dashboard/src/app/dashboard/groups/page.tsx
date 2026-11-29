@@ -36,14 +36,16 @@ export default async function GroupsPage({
       dynamicCounts.set(
         group.id,
         (data ?? [])
-          .map((row: any) => (typeof row === "string" ? row : row?.rmm_group_device_ids ?? row?.id))
+          .map((row: string | { rmm_group_device_ids?: unknown; id?: unknown } | null) =>
+            typeof row === "string" ? row : row?.rmm_group_device_ids ?? row?.id
+          )
           .filter((value: unknown): value is string => typeof value === "string")
       );
     }
   }
 
-  const orgDeviceIds = new Set((devices ?? []).map((d: any) => d.id));
-  const memberships = (members ?? []).filter((m: any) => orgDeviceIds.has(m.device_id));
+  const orgDeviceIds = new Set((devices ?? []).map((d) => d.id));
+  const memberships = (members ?? []).filter((m) => orgDeviceIds.has(m.device_id));
 
   return (
     <PageTransition>
@@ -107,12 +109,12 @@ export default async function GroupsPage({
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            {(groups ?? []).map((group: any) => {
-              const staticMembers = memberships.filter((m: any) => m.group_id === group.id);
+            {(groups ?? []).map((group) => {
+              const staticMembers = memberships.filter((m) => m.group_id === group.id);
               const dynamicMembers = dynamicCounts.get(group.id) ?? [];
               const memberIds = group.group_type === "dynamic"
                 ? dynamicMembers
-                : staticMembers.map((m: any) => m.device_id);
+                : staticMembers.map((m) => m.device_id);
               return (
                 <div key={group.id} className="card" style={{ padding: "16px 20px" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
@@ -140,8 +142,8 @@ export default async function GroupsPage({
                         <select name="device_id" className="input" required style={{ flex: 1 }}>
                           <option value="">Add a device…</option>
                           {(devices ?? [])
-                            .filter((d: any) => !staticMembers.some((m: any) => m.device_id === d.id))
-                            .map((d: any) => (
+                            .filter((d) => !staticMembers.some((m) => m.device_id === d.id))
+                            .map((d) => (
                               <option key={d.id} value={d.id}>{d.hostname ?? d.display_name}</option>
                             ))}
                         </select>
@@ -152,8 +154,8 @@ export default async function GroupsPage({
                         {staticMembers.length === 0 && (
                           <span style={{ fontSize: 11.5, color: "var(--text-tertiary)" }}>No explicit members.</span>
                         )}
-                        {staticMembers.map((member: any) => {
-                          const device = (devices ?? []).find((d: any) => d.id === member.device_id);
+                        {staticMembers.map((member) => {
+                          const device = (devices ?? []).find((d) => d.id === member.device_id);
                           return (
                             <form key={member.device_id} action={updateGroupMembershipAction}>
                               <input type="hidden" name="group_id" value={group.id} />
@@ -172,7 +174,7 @@ export default async function GroupsPage({
                   {group.group_type === "dynamic" && memberIds.length > 0 && (
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
                       {memberIds.map((deviceId: string) => {
-                        const device = (devices ?? []).find((d: any) => d.id === deviceId);
+                        const device = (devices ?? []).find((d) => d.id === deviceId);
                         return (
                           <span key={deviceId} className="badge badge-default">
                             {device?.hostname ?? device?.display_name ?? deviceId.slice(0, 8)}

@@ -1,10 +1,7 @@
 using System;
-using System.Diagnostics;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Forms;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Hosting.WindowsServices;
@@ -22,143 +19,173 @@ namespace ScriptRunnerAgent;
 
 internal static class Program
 {
-    [STAThread]
-    private static async Task Main(string[] args)
+    private static async Task<int> Main(string[] args)
     {
-        try
-        {
-            string debugPath = Path.Combine(AppContext.BaseDirectory, "agent-debug.log");
-            File.AppendAllText(debugPath, $"[{DateTime.UtcNow:o}] Main started. IsAdmin={AgentInstaller.IsAdministrator()}, Args={string.Join(" ", args)}{Environment.NewLine}");
-        }
-        catch { }
-
         bool isServiceMode = args.Contains("--service", StringComparer.OrdinalIgnoreCase) ||
                              WindowsServiceHelpers.IsWindowsService();
         bool isWorkerMode = args.Contains("--worker", StringComparer.OrdinalIgnoreCase) ||
                             args.Contains("--console", StringComparer.OrdinalIgnoreCase);
-        bool isUninstallMode = args.Contains("--uninstall", StringComparer.OrdinalIgnoreCase);
 
-        // 1. Uninstall mode
-        if (isUninstallMode)
-        {
-            if (!AgentInstaller.IsAdministrator())
-            {
-                AgentInstaller.RelaunchAsAdministrator(args);
-                return;
-            }
-
-            Process.Start(new ProcessStartInfo("sc.exe", "stop ScriptRunnerAgent") { CreateNoWindow = true, UseShellExecute = false })?.WaitForExit();
-            Process.Start(new ProcessStartInfo("sc.exe", "delete ScriptRunnerAgent") { CreateNoWindow = true, UseShellExecute = false })?.WaitForExit();
-            return;
-        }
-
-        // 1b. Silent install mode (for scripts / headless deployment)
-        bool isSilentInstall = args.Contains("--silent-install", StringComparer.OrdinalIgnoreCase) ||
-                               args.Contains("/silent", StringComparer.OrdinalIgnoreCase);
-        if (isSilentInstall)
-        {
-            if (!AgentInstaller.IsAdministrator() && !args.Contains("--user-mode", StringComparer.OrdinalIgnoreCase))
-            {
-                if (AgentInstaller.RelaunchAsAdministrator(args))
-                {
-                    return;
-                }
-            }
-
-            bool ok = await AgentInstaller.InstallAsync((p, msg) => Console.WriteLine($"[{p}%] {msg}"));
-            Environment.Exit(ok ? 0 : 1);
-            return;
-        }
-
-        // 2. Service execution mode (Windows Service Control Manager or explicit worker flag)
+        // Running under the Windows Service Control Manager must never be
+        // treated as an interactive installation.
         if (isServiceMode || isWorkerMode)
         {
-            const string MutexName = @"Global\ScriptRunnerAgent_SingleInstance_Mutex";
-            using var singleInstanceMutex = new Mutex(initiallyOwned: true, MutexName, out bool isOnlyInstance);
-            if (!isOnlyInstance && !isServiceMode)
+            return await RunAgentAsync(args, isServiceMode);
+        }
+
+        bool isUninstall = HasAny(args, "--uninstall", "/uninstall", "/x", "/remove", "--remove");
+
+        // No arguments means a double-click of ScriptRunnerSetup.exe. That must
+        // be a fully silent installation: no wizard, no progress window.
+        bool isInstall = !isUninstall && (args.Length == 0 || HasAny(
+            args, "--silent-install", "--quiet", "/quiet", "/silent", "/s", "/qn"));
+
+        if (!isUninstall && !isInstall)
+        {
+            AgentInstaller.Log("No supported command was supplied. Use /quiet, /silent or /uninstall.");
+            return AgentInstaller.ExitCodes.InvalidCommandLine;
+        }
+
+        // Preserve normal Windows UAC: request elevation and propagate the exit
+        // code from the elevated process. Never bypass security.
+        if (!AgentInstaller.IsAdministrator())
+        {
+            if (AgentInstaller.TryRelaunchElevated(args, out int elevatedExitCode))
             {
-                Console.WriteLine("[ScriptRunnerAgent] Another instance is already running.");
-                return;
+                return elevatedExitCode;
             }
+            return AgentInstaller.ExitCodes.AccessDenied;
+        }
 
-            var builder = Host.CreateDefaultBuilder(args)
-                .UseContentRoot(AppContext.BaseDirectory)
-                .UseWindowsService(options =>
+        if (isUninstall)
+        {
+            bool keepState = HasAny(args, "--keepstate", "/keepstate", "/keepsource");
+            int code = AgentInstaller.Uninstall(keepState);
+            AgentInstaller.Log($"Uninstall process exiting with code {code}.");
+            return code;
+        }
+
+        var options = ParseInstallOptions(args);
+        int exitCode = await AgentInstaller.InstallAsync(options);
+        AgentInstaller.Log($"Install process exiting with code {exitCode}.");
+        return exitCode;
+    }
+
+    private static async Task<int> RunAgentAsync(string[] args, bool isServiceMode)
+    {
+        const string MutexName = @"Global\ScriptRunnerAgent_SingleInstance_Mutex";
+        using var singleInstanceMutex = new Mutex(initiallyOwned: true, MutexName, out bool isOnlyInstance);
+        if (!isOnlyInstance && !isServiceMode)
+        {
+            return 0;
+        }
+
+        var builder = Host.CreateDefaultBuilder(args)
+            .UseContentRoot(AppContext.BaseDirectory)
+            .UseWindowsService(options =>
+            {
+                options.ServiceName = "ScriptRunnerAgent";
+            })
+            .ConfigureServices((hostContext, services) =>
+            {
+                services.Configure<AgentOptions>(
+                    hostContext.Configuration.GetSection(AgentOptions.SectionName));
+
+                services.AddHttpClient<ISupabaseApiClient, SupabaseApiClient>(client =>
                 {
-                    options.ServiceName = "ScriptRunnerAgent";
-                })
-                .ConfigureServices((hostContext, services) =>
-                {
-                    // Bind configuration
-                    services.Configure<AgentOptions>(
-                        hostContext.Configuration.GetSection(AgentOptions.SectionName));
-
-                    // Typed HTTP client for Supabase / Vercel API Gateway
-                    services.AddHttpClient<ISupabaseApiClient, SupabaseApiClient>(client =>
-                    {
-                        client.Timeout = TimeSpan.FromSeconds(90);
-                    });
-
-                    // Local device identity (self-generated device ID + install ID)
-                    services.AddSingleton<IDeviceIdentityStore, DeviceIdentityStore>();
-
-                    // Automatic enrollment / authorization gate
-                    services.AddSingleton<EnrollmentService>();
-
-                    // Script execution engine & state persistence
-                    services.AddSingleton<IJobExecutionEngine, JobExecutionEngine>();
-                    services.AddSingleton<IStatePersistenceManager, StatePersistenceManager>();
-
-                    // RMM: inventory, telemetry, monitoring, software deployment
-                    services.AddSingleton<AgentRuntimeState>();
-                    services.AddSingleton<InventoryCache>();
-                    services.AddSingleton<HardwareInventoryCollector>();
-                    services.AddSingleton<OperatingSystemInventoryCollector>();
-                    services.AddSingleton<NetworkInventoryCollector>();
-                    services.AddSingleton<SoftwareInventoryCollector>();
-                    services.AddSingleton<SystemMetricsCollector>();
-                    services.AddSingleton<RmmStateStore>();
-                    services.AddSingleton<EventLogScanner>();
-                    services.AddSingleton<MonitorRunner>();
-                    services.AddSingleton<SoftwareDeploymentExecutor>();
-
-                    // Background workers: queued jobs + interactive remote terminal + RMM
-                    services.AddHostedService<AgentWorkerService>();
-                    services.AddHostedService<TerminalWorkerService>();
-                    services.AddHostedService<RmmWorkerService>();
-                })
-                .ConfigureLogging(logging =>
-                {
-                    logging.ClearProviders();
-                    logging.AddConsole();
-
-                    if (WindowsServiceHelpers.IsWindowsService())
-                    {
-                        logging.AddEventLog(settings =>
-                        {
-                            settings.SourceName = "ScriptRunnerAgent";
-                        });
-                    }
-
-                    logging.SetMinimumLevel(LogLevel.Information);
+                    client.Timeout = TimeSpan.FromSeconds(90);
                 });
 
-            var host = builder.Build();
-            await host.RunAsync();
-            return;
+                services.AddSingleton<IDeviceIdentityStore, DeviceIdentityStore>();
+                services.AddSingleton<EnrollmentService>();
+                services.AddSingleton<IJobExecutionEngine, JobExecutionEngine>();
+                services.AddSingleton<IStatePersistenceManager, StatePersistenceManager>();
+
+                services.AddSingleton<AgentRuntimeState>();
+                services.AddSingleton<InventoryCache>();
+                services.AddSingleton<HardwareInventoryCollector>();
+                services.AddSingleton<OperatingSystemInventoryCollector>();
+                services.AddSingleton<NetworkInventoryCollector>();
+                services.AddSingleton<SoftwareInventoryCollector>();
+                services.AddSingleton<SystemMetricsCollector>();
+                services.AddSingleton<RmmStateStore>();
+                services.AddSingleton<EventLogScanner>();
+                services.AddSingleton<MonitorRunner>();
+                services.AddSingleton<SoftwareDeploymentExecutor>();
+
+                services.AddHostedService<AgentWorkerService>();
+                services.AddHostedService<TerminalWorkerService>();
+                services.AddHostedService<RmmWorkerService>();
+            })
+            .ConfigureLogging(logging =>
+            {
+                logging.ClearProviders();
+                logging.AddConsole();
+
+                if (WindowsServiceHelpers.IsWindowsService())
+                {
+                    logging.AddEventLog(settings =>
+                    {
+                        settings.SourceName = "ScriptRunnerAgent";
+                    });
+                }
+
+                logging.SetMinimumLevel(LogLevel.Information);
+            });
+
+        var host = builder.Build();
+        await host.RunAsync();
+        return 0;
+    }
+
+    private static AgentInstaller.InstallOptions ParseInstallOptions(string[] args)
+    {
+        string installDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ScriptRunnerAgent");
+        string stateDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "ScriptRunnerAgent", "state");
+
+        string? configPath = GetOptionValue(args, "/config", "--config", "/CONFIG");
+        bool preserveIdentity = !HasAny(args, "--freshidentity", "/freshidentity", "/fresh", "--fresh");
+
+        string? customInstallDir = GetOptionValue(args, "/installdir", "--installdir", "/INSTALLDIR");
+        if (!string.IsNullOrWhiteSpace(customInstallDir))
+        {
+            installDir = Environment.ExpandEnvironmentVariables(customInstallDir);
         }
 
-        // 3. User double-clicked ScriptRunnerAgent.exe in Windows Explorer!
-        // No terminal needed! Auto-elevate with Windows UAC prompt and run the setup GUI.
-        if (!AgentInstaller.IsAdministrator() && !args.Contains("--user-mode", StringComparer.OrdinalIgnoreCase))
+        string? customStateDir = GetOptionValue(args, "/statedir", "--statedir", "/STATEDIR");
+        if (!string.IsNullOrWhiteSpace(customStateDir))
         {
-            if (AgentInstaller.RelaunchAsAdministrator(args))
+            stateDir = Environment.ExpandEnvironmentVariables(customStateDir);
+        }
+
+        return new AgentInstaller.InstallOptions
+        {
+            InstallDirectory = installDir,
+            StateDirectory = stateDir,
+            ConfigPath = string.IsNullOrWhiteSpace(configPath) ? null : configPath,
+            PreserveIdentity = preserveIdentity,
+            NoRestart = HasAny(args, "/norestart", "--norestart")
+        };
+    }
+
+    private static bool HasAny(string[] args, params string[] names) =>
+        args.Any(arg => names.Contains(arg, StringComparer.OrdinalIgnoreCase));
+
+    private static string? GetOptionValue(string[] args, params string[] names)
+    {
+        foreach (var arg in args)
+        {
+            foreach (var name in names)
             {
-                return;
+                if (arg.StartsWith(name + "=", StringComparison.OrdinalIgnoreCase))
+                {
+                    return arg[(name.Length + 1)..].Trim('"');
+                }
             }
         }
-
-        ApplicationConfiguration.Initialize();
-        Application.Run(new InstallationForm());
+        return null;
     }
 }

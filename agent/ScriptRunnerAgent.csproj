@@ -12,7 +12,6 @@
     <SelfContained Condition="'$(Configuration)' == 'Release'">true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <Version>1.0.0</Version>
-    <UseWindowsForms>true</UseWindowsForms>
     <Company>Corporate Systems</Company>
     <Product>ScriptRunner Authorized Agent</Product>
     <Description>Silent background worker for authorized remote script execution</Description>

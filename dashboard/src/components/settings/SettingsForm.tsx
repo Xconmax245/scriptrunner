@@ -39,7 +39,7 @@ export function SettingsForm({ orgId, isElevated, initialSettings }: Props) {
     try {
       const supabase = createClient();
 
-      const { error } = await (supabase as any)
+      const { error } = await supabase
         .from("organization_settings")
         .upsert({
           organization_id: orgId,

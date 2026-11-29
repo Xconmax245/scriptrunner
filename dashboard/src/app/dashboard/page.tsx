@@ -13,12 +13,16 @@ export default async function DashboardPage() {
   const supabase = createServiceClient();
   const orgId = admin.organizationId;
 
-  let devicesRes: any = { data: [] };
-  let jobsRes: any = { data: [] };
-  let auditRes: any = { data: [] };
-  let alertsRes: any = { data: [] };
-  let deploymentsRes: any = { data: [] };
-  let monitorStateRes: any = { data: [] };
+  interface QueryResult {
+    data: unknown[] | null;
+  }
+
+  let devicesRes: QueryResult = { data: [] };
+  let jobsRes: QueryResult = { data: [] };
+  let auditRes: QueryResult = { data: [] };
+  let alertsRes: QueryResult = { data: [] };
+  let deploymentsRes: QueryResult = { data: [] };
+  let monitorStateRes: QueryResult = { data: [] };
 
   try {
     const results = await Promise.all([
@@ -74,11 +78,19 @@ export default async function DashboardPage() {
     last_seen_at: string | null;
   }>;
 
-  const jobs = ((jobsRes.data ?? []) as any[]).map((j: any) => ({
-    id: j.id as string,
-    state: j.state as JobState,
-    created_at: j.created_at as string,
-    device_id: j.device_id as string,
+  const jobs = (
+    (jobsRes.data ?? []) as Array<{
+      id: string;
+      state: JobState;
+      created_at: string;
+      device_id: string;
+      devices: { display_name: string } | { display_name: string }[] | null;
+    }>
+  ).map((j) => ({
+    id: j.id,
+    state: j.state,
+    created_at: j.created_at,
+    device_id: j.device_id,
     devices: (Array.isArray(j.devices) ? j.devices[0] : j.devices) as { display_name: string } | null,
   }));
 

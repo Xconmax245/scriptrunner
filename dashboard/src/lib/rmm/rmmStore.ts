@@ -51,12 +51,12 @@ export interface DeviceRmmData {
       }>;
     };
     collected_at?: string;
-    data_quality?: any[];
+    data_quality?: unknown[];
   };
   metrics?: Array<{
     metric: string;
     value: number;
-    dimensions?: any;
+    dimensions?: Record<string, unknown>;
     collected_at: string;
   }>;
   software?: Array<{
@@ -116,7 +116,7 @@ export async function saveRmmData(
   }
 
   // Merge software
-  let mergedSoftware = update.software ?? current.software ?? [];
+  const mergedSoftware = update.software ?? current.software ?? [];
   const softwareCount = update.software_count ?? (mergedSoftware ? mergedSoftware.length : current.software_count ?? 0);
 
   // Merge events sliding window
@@ -146,7 +146,7 @@ export async function saveRmmData(
     events: mergedEvents,
     service_status: update.service_status ?? current.service_status ?? "running",
     is_elevated: update.is_elevated ?? current.is_elevated ?? false,
-    execution_account: update.execution_account ?? current.execution_account ?? "NYXPC\\nyx!",
+    execution_account: update.execution_account ?? current.execution_account,
     updated_at: new Date().toISOString(),
   };
 

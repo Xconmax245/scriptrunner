@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { createServiceClient } from "@/lib/supabase/server";
-import { saveRmmData, buildSafeDeviceMetadata } from "@/lib/rmm/rmmStore";
+import { saveRmmData, buildSafeDeviceMetadata, type DeviceRmmData } from "@/lib/rmm/rmmStore";
 import {
   claimNextDeployment,
   updateDeploymentProgress,
@@ -28,7 +28,19 @@ const corsHeaders = {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PACKAGE_BUCKET = process.env.PACKAGE_BUCKET || "packages";
 const POLL_WINDOW_MS = 15_000;
-const POLL_INTERVAL_MS = 300;
+
+interface HeartbeatRow {
+  pending_deployments?: number;
+  enrollment_status?: string;
+  pending_jobs?: number;
+  offline_after_seconds?: number;
+  server_time?: string;
+  allow_custom_powershell_monitors?: boolean;
+  allow_security_event_collection?: boolean;
+  allow_service_recovery?: boolean;
+  service_recovery_cooldown_seconds?: number;
+  max_event_bytes_per_scan?: number;
+}
 
 function base64urlDecode(str: string): string {
   let base64 = str.replace(/-/g, "+").replace(/_/g, "/");
@@ -92,8 +104,6 @@ function asIsoDate(val: unknown, fallback = new Date()): string {
   return Number.isNaN(d.getTime()) ? fallback.toISOString() : d.toISOString();
 }
 
-const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 export async function OPTIONS() {
   return new NextResponse("ok", { headers: corsHeaders });
 }
@@ -150,7 +160,7 @@ export async function POST(req: NextRequest) {
 
     switch (action) {
       case "heartbeat": {
-        let row: any = null;
+        let row: HeartbeatRow | null = null;
         try {
           const { data, error } = await admin.rpc("rmm_heartbeat", {
             p_device_id: deviceId,
@@ -177,7 +187,7 @@ export async function POST(req: NextRequest) {
           });
 
           const { data: currentDev } = await admin.from("devices").select("metadata").eq("id", deviceId).single();
-          const safeMeta = buildSafeDeviceMetadata(currentDev?.metadata as any, {
+          const safeMeta = buildSafeDeviceMetadata(currentDev?.metadata, {
             service_status: asString(body.service_status, 40) || "running",
             is_elevated: Boolean(body.is_elevated),
             execution_account: asString(body.execution_account, 120),
@@ -262,17 +272,20 @@ export async function POST(req: NextRequest) {
         try {
           await saveRmmData(deviceId, {
             inventory: {
-              hardware: hardware as any,
-              os: os as any,
-              network: network as any,
+              hardware: hardware as unknown as NonNullable<DeviceRmmData["inventory"]>["hardware"],
+              os: os as unknown as NonNullable<DeviceRmmData["inventory"]>["os"],
+              network: network as unknown as NonNullable<DeviceRmmData["inventory"]>["network"],
               collected_at: asIsoDate(body.collected_at),
               data_quality: asArray(body.data_quality, 50),
             },
           });
 
           const { data: currentDev } = await admin.from("devices").select("metadata").eq("id", deviceId).single();
-          const safeMeta = buildSafeDeviceMetadata(currentDev?.metadata as any, {
-            inventory: { hardware: hardware as any, os: os as any },
+          const safeMeta = buildSafeDeviceMetadata(currentDev?.metadata, {
+            inventory: {
+              hardware: hardware as unknown as NonNullable<DeviceRmmData["inventory"]>["hardware"],
+              os: os as unknown as NonNullable<DeviceRmmData["inventory"]>["os"],
+            },
           });
           await admin.from("devices").update({ metadata: safeMeta }).eq("id", deviceId);
         } catch (e) {
@@ -294,12 +307,12 @@ export async function POST(req: NextRequest) {
 
         try {
           await saveRmmData(deviceId, {
-            metrics: samples as any,
+            metrics: samples as DeviceRmmData["metrics"],
           });
 
           const { data: currentDev } = await admin.from("devices").select("metadata").eq("id", deviceId).single();
-          const safeMeta = buildSafeDeviceMetadata(currentDev?.metadata as any, {
-            metrics: samples as any,
+          const safeMeta = buildSafeDeviceMetadata(currentDev?.metadata, {
+            metrics: samples as DeviceRmmData["metrics"],
           });
           await admin.from("devices").update({ metadata: safeMeta }).eq("id", deviceId);
         } catch (e) {
@@ -321,13 +334,13 @@ export async function POST(req: NextRequest) {
 
         try {
           await saveRmmData(deviceId, {
-            software: applications as any,
+            software: applications as DeviceRmmData["software"],
             software_count: applications.length,
             software_collected_at: asIsoDate(body.collected_at),
           });
 
           const { data: currentDev } = await admin.from("devices").select("metadata").eq("id", deviceId).single();
-          const safeMeta = buildSafeDeviceMetadata(currentDev?.metadata as any, {
+          const safeMeta = buildSafeDeviceMetadata(currentDev?.metadata, {
             software_count: applications.length,
           });
           await admin.from("devices").update({ metadata: safeMeta }).eq("id", deviceId);
@@ -350,7 +363,7 @@ export async function POST(req: NextRequest) {
 
         try {
           await saveRmmData(deviceId, {
-            events: events as any,
+            events: events as DeviceRmmData["events"],
           });
         } catch (e) {
           console.error("Failed to save events:", e);
@@ -385,7 +398,7 @@ export async function POST(req: NextRequest) {
       case "claim_deployment": {
         // 1. Try local deployment store
         try {
-          const localJob = await claimNextDeployment(deviceId, "http://localhost:3000");
+          const localJob = await claimNextDeployment(deviceId);
           if (localJob) {
             return json({ job: localJob });
           }
@@ -551,7 +564,7 @@ export async function POST(req: NextRequest) {
               hostname: session.hostname,
             },
           });
-        } catch (err: any) {
+        } catch (err) {
           console.error("terminal_claim error:", err);
           return json({ session: null });
         }
@@ -564,7 +577,7 @@ export async function POST(req: NextRequest) {
         try {
           const res = await terminalPoll(sessionId, deviceId, POLL_WINDOW_MS);
           return json(res);
-        } catch (err: any) {
+        } catch (err) {
           console.error("terminal_poll error:", err);
           return json({ session_status: "active", close_reason: null, commands: [] });
         }
@@ -590,7 +603,7 @@ export async function POST(req: NextRequest) {
         try {
           const res = await terminalAppendOutput(sessionId, deviceId, normalized);
           return json(res);
-        } catch (err: any) {
+        } catch (err) {
           console.error("terminal_output error:", err);
           return json({ session_status: "active", last_output_sequence: 0 });
         }
@@ -610,7 +623,7 @@ export async function POST(req: NextRequest) {
             asString(body.error, 1000) || null
           );
           return json(res);
-        } catch (err: any) {
+        } catch (err) {
           console.error("terminal_command_result error:", err);
           return json({ success: false });
         }
@@ -622,8 +635,11 @@ export async function POST(req: NextRequest) {
         try {
           const res = await terminalState(sessionId, deviceId);
           return json(res);
-        } catch (err: any) {
-          return json({ session_status: "invalid", close_reason: err.message });
+        } catch (err) {
+          return json({
+            session_status: "invalid",
+            close_reason: err instanceof Error ? err.message : "Unknown error",
+          });
         }
       }
 
@@ -637,7 +653,7 @@ export async function POST(req: NextRequest) {
             asString(body.reason, 500) || "Session ended by agent"
           );
           return json(res);
-        } catch (err: any) {
+        } catch {
           return json({ ok: false });
         }
       }

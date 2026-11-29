@@ -43,19 +43,19 @@ export default async function DeploymentsPage({
   ]);
 
   const deviceName = (id: string) => {
-    const device = (devices ?? []).find((d: any) => d.id === id);
+    const device = (devices ?? []).find((d) => d.id === id);
     return device?.hostname ?? device?.display_name ?? id.slice(0, 8);
   };
   const packageLabel = (versionId: string) => {
-    const version = (versions ?? []).find((v: any) => v.id === versionId);
-    const pkg = (packages ?? []).find((p: any) => p.id === version?.package_id);
+    const version = (versions ?? []).find((v) => v.id === versionId);
+    const pkg = (packages ?? []).find((p) => p.id === version?.package_id);
     return `${pkg?.name ?? "Package"} ${version?.version ?? ""}`;
   };
 
   const counts = {
-    active: (jobs ?? []).filter((j: any) => ACTIVE.includes(j.state)).length,
-    failed: (jobs ?? []).filter((j: any) => ["failed", "blocked"].includes(j.state)).length,
-    complete: (jobs ?? []).filter((j: any) => j.state === "succeeded").length,
+    active: (jobs ?? []).filter((j) => ACTIVE.includes(j.state)).length,
+    failed: (jobs ?? []).filter((j) => ["failed", "blocked"].includes(j.state)).length,
+    complete: (jobs ?? []).filter((j) => j.state === "succeeded").length,
   };
 
   return (
@@ -99,7 +99,7 @@ export default async function DeploymentsPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {(jobs ?? []).map((job: any) => (
+                  {(jobs ?? []).map((job) => (
                     <tr key={job.id}>
                       <td>
                         <Link href={`/dashboard/deployments/${job.id}`} style={{ fontWeight: 600, color: "var(--text-primary)" }}>

@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import crypto from "crypto";
 import { createServiceClient } from "@/lib/supabase/server";
-import { requireAdmin, clientIp } from "@/lib/auth/authorization";
+import { requireAdmin } from "@/lib/auth/authorization";
 
 const PACKAGE_BUCKET = process.env.PACKAGE_BUCKET ?? "packages";
 const MAX_PACKAGE_BYTES = 512 * 1024 * 1024;
@@ -591,7 +591,9 @@ export async function createDeploymentAction(form: FormData): Promise<void> {
       });
       if (memberErr) back("/dashboard/software", memberErr.message);
       deviceIds = (members ?? [])
-        .map((row: any) => (typeof row === "string" ? row : row?.rmm_group_device_ids ?? row?.id))
+        .map((row: string | { rmm_group_device_ids?: unknown; id?: unknown } | null) =>
+          typeof row === "string" ? row : row?.rmm_group_device_ids ?? row?.id
+        )
         .filter((value: unknown): value is string => typeof value === "string");
     }
 
@@ -604,10 +606,10 @@ export async function createDeploymentAction(form: FormData): Promise<void> {
     // letting the agent fail it after download.
     const prerequisites = Array.isArray(versionRow.prerequisites) ? versionRow.prerequisites : [];
     const requiredSoftware = prerequisites
-      .filter((p: any) => p && p.type === "installed_software" && typeof p.name === "string")
-      .map((p: any) => p.name.toLowerCase());
+      .filter((p) => p && p.type === "installed_software" && typeof p.name === "string")
+      .map((p) => p.name.toLowerCase());
 
-    let missingSoftware = new Set<string>();
+    const missingSoftware = new Set<string>();
     if (requiredSoftware.length > 0) {
       const { data: installed } = await supabase
         .from("device_software")
@@ -616,7 +618,7 @@ export async function createDeploymentAction(form: FormData): Promise<void> {
       for (const requirement of requiredSoftware) {
         for (const deviceId of deviceIds) {
           const present = (installed ?? []).some(
-            (row: any) =>
+            (row) =>
               row.device_id === deviceId &&
               typeof row.name === "string" &&
               row.name.toLowerCase().includes(requirement)

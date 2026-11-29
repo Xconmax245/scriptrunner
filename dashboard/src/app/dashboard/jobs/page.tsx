@@ -1,9 +1,10 @@
 import { createServiceClient } from "@/lib/supabase/server";
+import { adminPageContext } from "@/lib/rmm/page-auth";
 import Link from "next/link";
 import { JobStateBadge } from "@/components/jobs/JobStateBadge";
 import { formatDistanceToNow } from "date-fns";
 import { PageTransition } from "@/components/layout/PageTransition";
-import { Terminal, Plus, ArrowLeft, ArrowRight } from "lucide-react";
+import { Plus, ArrowLeft, ArrowRight } from "lucide-react";
 
 export const metadata = { title: "Job History" };
 
@@ -13,13 +14,9 @@ export default async function JobHistoryPage({
   searchParams: Promise<{ state?: string; page?: string }>;
 }) {
   const { state: stateFilter, page: pageStr } = await searchParams;
+  const admin = await adminPageContext("/dashboard/jobs");
   const supabase = createServiceClient();
-
-  let orgId = process.env.DEFAULT_ORG_ID ?? "00000000-0000-0000-0000-000000000001";
-  try {
-    const { data: orgs } = await supabase.from("organizations").select("id").order("created_at", { ascending: true }).limit(1);
-    if (orgs && orgs.length > 0) orgId = orgs[0].id;
-  } catch {}
+  const orgId = admin.organizationId;
 
   const PAGE_SIZE = 25;
   const page = Math.max(1, parseInt(pageStr ?? "1", 10));
@@ -132,7 +129,7 @@ export default async function JobHistoryPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {(jobs ?? []).map((job: any) => {
+                  {(jobs ?? []).map((job) => {
                     const deviceObj = Array.isArray(job.devices) ? job.devices[0] : job.devices;
                     const device = deviceObj as { display_name: string } | null;
                     return (

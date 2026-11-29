@@ -15,9 +15,12 @@ for (let i = 0; i < 256; i++) {
   crcTable[i] = c;
 }
 
+type ZlibWithCrc32 = typeof zlib & { crc32?: (data: Buffer) => number };
+
 function calculateCrc32(buf: Buffer): number {
-  if (typeof (zlib as any).crc32 === "function") {
-    return (zlib as any).crc32(buf) >>> 0;
+  const zlibWithCrc32 = zlib as ZlibWithCrc32;
+  if (typeof zlibWithCrc32.crc32 === "function") {
+    return zlibWithCrc32.crc32(buf) >>> 0;
   }
   let crc = 0xffffffff;
   for (let i = 0; i < buf.length; i++) {

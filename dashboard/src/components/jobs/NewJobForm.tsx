@@ -89,8 +89,12 @@ export function NewJobForm({
   const [pendingValues, setPendingValues] = useState<FormValues | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const { register, handleSubmit, control, watch, formState: { errors } } = useForm<FormValues>({
-    resolver: zodResolver(schema) as any,
+  const { register, handleSubmit, control, watch, formState: { errors } } = useForm<
+    z.input<typeof schema>,
+    unknown,
+    FormValues
+  >({
+    resolver: zodResolver(schema),
     defaultValues: {
       script_content: DEFAULT_SCRIPT,
       timeout_seconds: defaultTimeout,
@@ -218,7 +222,7 @@ export function NewJobForm({
           initialDeviceId={watchedDeviceId || devices[0]?.id}
         />
       ) : (
-        <form onSubmit={handleSubmit(onValidSubmit as any)} noValidate style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+        <form onSubmit={handleSubmit(onValidSubmit)} noValidate style={{ display: "flex", flexDirection: "column", gap: 20 }}>
           {error && (
             <motion.div
               initial={{ opacity: 0, y: -6 }}

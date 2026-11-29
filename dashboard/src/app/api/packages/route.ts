@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/server";
-import { requireAdmin, httpErrorResponse } from "@/lib/auth/authorization";
+import { requireAdmin, httpErrorResponse, HttpError } from "@/lib/auth/authorization";
 import { storePackageFile, DetectionRule } from "@/lib/rmm/deploymentStore";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
     const admin = await requireAdmin();
     const supabase = createServiceClient();
@@ -88,10 +88,13 @@ export async function POST(req: NextRequest) {
     });
 
     return NextResponse.json({ success: true, package: stored }, { status: 201 });
-  } catch (error: any) {
-    if (error?.status) {
+  } catch (error) {
+    if (error instanceof HttpError) {
       return httpErrorResponse(error);
     }
-    return NextResponse.json({ error: error.message || "Package upload failed." }, { status: 500 });
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Package upload failed." },
+      { status: 500 }
+    );
   }
 }

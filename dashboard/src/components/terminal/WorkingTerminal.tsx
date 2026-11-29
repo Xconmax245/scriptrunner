@@ -3,19 +3,13 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import {
   Terminal as TerminalIcon,
-  Play,
-  RotateCcw,
   Maximize2,
   Minimize2,
   Trash2,
   Loader2,
-  CheckCircle2,
-  XCircle,
-  Clock,
   Laptop,
   ChevronDown,
 } from "lucide-react";
-import { motion, AnimatePresence } from "framer-motion";
 
 interface Device {
   id: string;
@@ -164,12 +158,12 @@ Type any PowerShell cmdlet, batch command, or executable. Press Tab for completi
       };
 
       setEntries((prev) => [...prev, newEntry]);
-    } catch (err: any) {
+    } catch (err) {
       const errorEntry: CommandEntry = {
         id: Math.random().toString(36).substring(2, 9),
         command: trimmed,
         stdout: "",
-        stderr: err.message || "Failed to communicate with remote endpoint.",
+        stderr: err instanceof Error ? err.message : "Failed to communicate with remote endpoint.",
         exitCode: 1,
         durationMs: 0,
         timestamp: new Date().toLocaleTimeString(),

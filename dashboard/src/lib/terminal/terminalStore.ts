@@ -451,14 +451,16 @@ export async function terminalCloseDeviceSessions(
  */
 export async function executeCommandOnDevice({
   deviceId,
-  organizationId,
   command,
   timeoutSeconds = 30,
+  actorUserId,
 }: {
   deviceId: string;
   organizationId: string;
   command: string;
   timeoutSeconds?: number;
+  /** Authenticated user who requested execution; recorded in the audit trail. */
+  actorUserId?: string;
 }): Promise<ExecutionResult> {
   const supabase = createServiceClient();
   const startTime = Date.now();
@@ -491,7 +493,7 @@ export async function executeCommandOnDevice({
     session.status === "active" &&
     new Date(session.expiresAt).getTime() > Date.now();
 
-  const userId = await getValidUserId(supabase, device.organization_id);
+  const userId = actorUserId ?? (await getValidUserId(supabase, device.organization_id));
   let fallbackReason: string | undefined;
 
   if (isSessionReady && session) {
@@ -499,12 +501,19 @@ export async function executeCommandOnDevice({
       const result = await queueAndExecuteInTerminalSession(session, trimmed, timeoutSeconds);
       await recordAudit(device.organization_id, deviceId, trimmed, result.exitCode, hostname, userId);
       return result;
-    } catch (err: any) {
-      fallbackReason = err.message;
-      console.warn(`[terminalStore] Persistent terminal execution fell back to job transport: ${err.message}`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      fallbackReason = message;
+      console.warn(`[terminalStore] Persistent terminal execution fell back to job transport: ${message}`);
     }
   } else {
     fallbackReason = !session ? "No session found in deviceSessionMap" : `Session not ready: status=${session.status}, expiresAt=${session.expiresAt}`;
+  }
+
+  // The job queue requires a real user for jobs.created_by (NOT NULL FK). Fail
+  // closed instead of inventing an actor.
+  if (!userId) {
+    throw new Error("No authenticated user to attribute this command to");
   }
 
   // Fallback: Submit as a direct job to the agent on the target machine
@@ -524,7 +533,10 @@ export async function executeCommandOnDevice({
   return jobResult;
 }
 
-async function getValidUserId(supabase: any, organizationId: string): Promise<string> {
+async function getValidUserId(
+  supabase: ReturnType<typeof createServiceClient>,
+  organizationId: string
+): Promise<string | null> {
   try {
     const { data: member } = await supabase
       .from("organization_members")
@@ -534,7 +546,8 @@ async function getValidUserId(supabase: any, organizationId: string): Promise<st
       .maybeSingle();
     if (member?.user_id) return member.user_id;
   } catch {}
-  return "fc09f0ab-04a7-4b2f-a323-3630736a176a";
+  // No member to attribute the command to. Never invent an identity.
+  return null;
 }
 
 async function queueAndExecuteInTerminalSession(
@@ -590,7 +603,7 @@ async function queueAndExecuteInTerminalSession(
 }
 
 async function executeViaAgentJobQueue(
-  supabase: any,
+  supabase: ReturnType<typeof createServiceClient>,
   organizationId: string,
   deviceId: string,
   command: string,
@@ -674,7 +687,7 @@ async function recordAudit(
   command: string,
   exitCode: number,
   hostname: string,
-  actorId: string
+  actorId: string | null
 ) {
   try {
     const supabase = createServiceClient();

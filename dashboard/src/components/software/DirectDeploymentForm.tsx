@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef, useEffect, useTransition } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import {
   Upload,
   CheckCircle2,
@@ -208,8 +208,11 @@ export function DirectDeploymentForm({
         // Refresh deployments
         fetchDeployments();
       }
-    } catch (err: any) {
-      setStatusMessage({ type: "error", text: err.message || "Network error submitting deployment." });
+    } catch (err) {
+      setStatusMessage({
+        type: "error",
+        text: err instanceof Error ? err.message : "Network error submitting deployment.",
+      });
     } finally {
       setIsSubmitting(false);
     }

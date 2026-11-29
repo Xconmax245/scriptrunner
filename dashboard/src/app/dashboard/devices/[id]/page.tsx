@@ -1,12 +1,14 @@
 import { createServiceClient } from "@/lib/supabase/server";
 import { getAuthenticatedUser } from "@/lib/auth/authorization";
-import { notFound } from "next/navigation";
+import { adminPageContextForOrganization } from "@/lib/rmm/page-auth";
+import { notFound, redirect } from "next/navigation";
 import Link from "next/link";
 import { formatDistanceToNow, format } from "date-fns";
 import { JobStateBadge } from "@/components/jobs/JobStateBadge";
 import { DeviceStatusActions } from "@/components/devices/DeviceStatusActions";
 import { DeviceRmmPanels } from "@/components/devices/DeviceRmmPanels";
 import { PageTransition } from "@/components/layout/PageTransition";
+import type { Database } from "@/types/database";
 import {
   Monitor,
   Play,
@@ -19,6 +21,13 @@ import {
 
 export const dynamic = "force-dynamic";
 
+// Lifecycle columns added by migration 006 (not yet in the generated types).
+type DeviceDetail = Database["public"]["Tables"]["devices"]["Row"] & {
+  status_reason?: string | null;
+  service_status?: string | null;
+  is_elevated?: boolean | null;
+};
+
 interface PageProps {
   params: Promise<{ id: string }>;
 }
@@ -27,8 +36,11 @@ export default async function DeviceDetailPage({ params }: PageProps) {
   const { id } = await params;
   const supabase = createServiceClient();
   const user = await getAuthenticatedUser();
+  if (!user) {
+    redirect(`/auth/sign-in?returnUrl=${encodeURIComponent(`/dashboard/devices/${id}`)}`);
+  }
 
-  let device: any = null;
+  let device: DeviceDetail | null = null;
   try {
     const { data, error } = await supabase
       .from("devices")
@@ -46,16 +58,14 @@ export default async function DeviceDetailPage({ params }: PageProps) {
     notFound();
   }
 
-  let canManage = true;
-  if (user) {
-    const { data: membership } = await supabase
-      .from("organization_members")
-      .select("role")
-      .eq("organization_id", device.organization_id)
-      .eq("user_id", user.id)
-      .maybeSingle();
-    canManage = !membership || membership.role === "owner" || membership.role === "administrator";
-  }
+  // The device's owning organization is only known after the lookup, so the
+  // authorization check is performed against that exact organization. A user
+  // without a qualifying membership is redirected, never granted access.
+  await adminPageContextForOrganization(
+    device.organization_id,
+    `/dashboard/devices/${id}`
+  );
+  const canManage = true;
 
   const { data: recentJobs } = await supabase
     .from("jobs")
@@ -190,10 +200,16 @@ export default async function DeviceDetailPage({ params }: PageProps) {
           <div className="card" style={{ padding: "16px 20px" }}>
             <p className="label">Agent & Service</p>
             <p style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary)" }}>
-              v{device.agent_version || "1.0.0"} &middot; {device.service_status ?? (device.metadata as any)?.service_status ?? "running"}
+              v{device.agent_version || "1.0.0"} &middot;{" "}
+              {device.service_status ??
+                (device.metadata as { service_status?: string } | null)?.service_status ??
+                "running"}
             </p>
             <p style={{ fontSize: 11, color: "var(--text-tertiary)", marginTop: 2 }}>
-              {(device.is_elevated ?? (device.metadata as any)?.is_elevated) ? "Elevated SYSTEM" : "Standard user"}
+              {(device.is_elevated ??
+                (device.metadata as { is_elevated?: boolean } | null)?.is_elevated)
+                ? "Elevated SYSTEM"
+                : "Standard user"}
             </p>
           </div>
 

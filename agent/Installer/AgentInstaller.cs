@@ -3,16 +3,26 @@ using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Win32;
 
 namespace ScriptRunnerAgent.Installer;
 
+/// <summary>
+/// Silent, unattended installer for the ScriptRunner Windows agent.
+///
+/// The installer never creates a window, never prompts for input, and writes
+/// all progress and failures to C:\ProgramData\ScriptRunner\Logs\installer.log.
+/// Enrollment credentials are read from a configuration file next to the
+/// installer (or supplied with /config=) so they never appear on a command
+/// line or in the log.
+/// </summary>
 public static class AgentInstaller
 {
     public const string ServiceName = "ScriptRunnerAgent";
@@ -20,21 +30,55 @@ public static class AgentInstaller
     public const string DefaultAnonKey = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVoYmFkZm9wZm9sd3dvb3F6emJiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI2ODE1NDYsImV4cCI6MjEwODI1NzU0Nn0.3pEWvB4ulsAPt78COTjmqYFSgXWDP_7vbaR4KBu0MJ4";
     public const string DefaultEnrollmentKey = "00000000-0000-0000-0000-000000000001";
 
+    /// <summary>Windows Installer compatible process exit codes.</summary>
+    public static class ExitCodes
+    {
+        public const int Success = 0;
+        public const int InvalidCommandLine = 2;
+        public const int AccessDenied = 5;
+        public const int UserCancelled = 1602;
+        public const int InstallFailure = 1603;
+        public const int AlreadyInstalled = 1605;
+        public const int RebootRequired = 3010;
+    }
+
+    public sealed class InstallOptions
+    {
+        public string InstallDirectory { get; init; } = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ScriptRunnerAgent");
+
+        public string StateDirectory { get; init; } = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "ScriptRunnerAgent", "state");
+
+        /// <summary>Path to the appsettings.json holding endpoint + enrollment configuration.</summary>
+        public string? ConfigPath { get; init; }
+
+        /// <summary>Keep the existing device identity (upgrade / reinstall).</summary>
+        public bool PreserveIdentity { get; init; } = true;
+
+        /// <summary>/norestart is accepted; the installer never reboots the machine.</summary>
+        public bool NoRestart { get; init; } = true;
+    }
+
+    public static string AgentVersion =>
+        Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0";
+
     public static string GetLogPath()
     {
         try
         {
-            string common = Path.Combine(
+            string logs = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                "ScriptRunnerAgent");
-            Directory.CreateDirectory(common);
-            return Path.Combine(common, "installer.log");
+                "ScriptRunner", "Logs");
+            Directory.CreateDirectory(logs);
+            return Path.Combine(logs, "installer.log");
         }
         catch
         {
             string local = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "ScriptRunnerAgent");
+                "ScriptRunner", "Logs");
             Directory.CreateDirectory(local);
             return Path.Combine(local, "installer.log");
         }
@@ -47,11 +91,10 @@ public static class AgentInstaller
             string path = GetLogPath();
             string line = $"[{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss.fffZ}] {message}{Environment.NewLine}";
             File.AppendAllText(path, line);
-            Console.WriteLine($"[Installer] {message}");
         }
         catch
         {
-            // Ignore logging errors
+            // Logging must never crash a silent installation.
         }
     }
 
@@ -69,23 +112,41 @@ public static class AgentInstaller
         }
     }
 
-    public static bool RelaunchAsAdministrator(string[] args)
+    /// <summary>
+    /// Starts an elevated copy of this executable with the same arguments and
+    /// waits for it. Normal Windows UAC behaviour is preserved; nothing is
+    /// bypassed. Returns false when elevation is declined or unavailable.
+    /// </summary>
+    public static bool TryRelaunchElevated(string[] args, out int exitCode)
     {
+        exitCode = ExitCodes.AccessDenied;
         try
         {
             var psi = new ProcessStartInfo
             {
                 FileName = Environment.ProcessPath ?? Environment.GetCommandLineArgs()[0],
                 UseShellExecute = true,
-                Verb = "runas",
-                Arguments = string.Join(" ", args)
+                Verb = "runas"
             };
-            var proc = Process.Start(psi);
-            return proc != null;
+            foreach (var arg in args)
+            {
+                psi.ArgumentList.Add(arg);
+            }
+
+            using var proc = Process.Start(psi);
+            if (proc is null)
+            {
+                Log("FAILED: could not start an elevated installer process.");
+                return false;
+            }
+
+            proc.WaitForExit();
+            exitCode = proc.ExitCode;
+            return true;
         }
         catch (Exception ex)
         {
-            Log($"UAC elevation was declined or unavailable: {ex.Message}. Continuing in user-level mode.");
+            Log($"FAILED: elevation was declined or unavailable ({ex.GetType().Name}). Administrator privileges are required.");
             return false;
         }
     }
@@ -97,428 +158,519 @@ public static class AgentInstaller
         {
             foreach (var proc in Process.GetProcessesByName("ScriptRunnerAgent"))
             {
-                if (proc.Id != currentPid)
+                if (proc.Id == currentPid) continue;
+                try
                 {
-                    try
-                    {
-                        proc.Kill(entireProcessTree: true);
-                        proc.WaitForExit(2000);
-                        Log($"Terminated background process {proc.Id}");
-                    }
-                    catch
-                    {
-                        // Best effort
-                    }
+                    proc.Kill(entireProcessTree: true);
+                    proc.WaitForExit(2000);
+                    Log($"Stopped a running agent process (PID {proc.Id}).");
+                }
+                catch
+                {
+                    // Best effort.
                 }
             }
         }
         catch
         {
-            // Best effort
+            // Best effort.
         }
     }
 
-    public static async Task<bool> InstallAsync(Action<int, string> reportProgress)
+    // ---------------------------------------------------------------------
+    // Install
+    // ---------------------------------------------------------------------
+
+    public static async Task<int> InstallAsync(InstallOptions options, Action<int, string>? reportProgress = null)
     {
-        return await Task.Run(async () =>
+        void Report(int percent, string message)
         {
-            try
+            reportProgress?.Invoke(percent, message);
+            Log(message);
+        }
+
+        try
+        {
+            Log("=== Installation started ===");
+            Log($"Agent version: {AgentVersion}");
+            Log($"Host: {Environment.MachineName} | OS: {RuntimeInformation.OSDescription}");
+
+            if (!IsAdministrator())
             {
-                bool isAdmin = IsAdministrator();
-                Log($"=== Starting zero-terminal agent installation (Admin={isAdmin}) ===");
+                Log($"FAILED: administrator privileges are required. Error code {ExitCodes.AccessDenied}.");
+                return ExitCodes.AccessDenied;
+            }
 
-                string installDir;
-                string stateDir;
-                string workDir;
+            string installDir = options.InstallDirectory;
+            string stateDir = options.StateDirectory;
+            string workDir = Path.Combine(Path.GetDirectoryName(stateDir) ?? stateDir, "work");
+            string identityFile = Path.Combine(stateDir, "device.json");
+            string statusFile = Path.Combine(stateDir, "enrollment-status.json");
 
-                if (isAdmin)
+            Report(10, $"Preparing installation directory {installDir}.");
+            Directory.CreateDirectory(installDir);
+            Directory.CreateDirectory(stateDir);
+            Directory.CreateDirectory(workDir);
+
+            RunCommandTimed("sc.exe", $"stop {ServiceName}", 8000);
+            KillOtherAgentProcesses();
+            await Task.Delay(800);
+
+            // Reinstalls and upgrades reuse the existing identity so repeated
+            // runs never create duplicate device registrations.
+            if (!options.PreserveIdentity)
+            {
+                Log("Fresh identity requested; removing the existing device identity.");
+                TryDelete(identityFile);
+                TryDelete(statusFile);
+            }
+            else if (File.Exists(identityFile))
+            {
+                Log("Existing device identity found; it will be preserved for this upgrade/reinstall.");
+            }
+
+            Directory.CreateDirectory(stateDir);
+            RestrictDirectory(stateDir);
+
+            var identity = LoadOrCreateIdentity(identityFile);
+            string deviceId = identity["device_id"]?.GetValue<string>() ?? string.Empty;
+            string installId = identity["install_id"]?.GetValue<string>() ?? string.Empty;
+            string existingApiKey = identity["device_api_key"]?.GetValue<string>() ?? string.Empty;
+            Log($"Local device identity prepared (device ID {deviceId}).");
+
+            // Deploy the executable.
+            Report(25, "Deploying agent binaries.");
+            string currentExePath = Environment.ProcessPath ?? Environment.GetCommandLineArgs()[0];
+            string targetExePath = Path.Combine(installDir, "ScriptRunnerAgent.exe");
+
+            if (!string.Equals(currentExePath, targetExePath, StringComparison.OrdinalIgnoreCase))
+            {
+                bool copied = false;
+                for (int attempt = 1; attempt <= 5 && !copied; attempt++)
                 {
-                    installDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ScriptRunnerAgent");
-                    stateDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ScriptRunnerAgent", "state");
-                    workDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ScriptRunnerAgent", "work");
-                }
-                else
-                {
-                    string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                    installDir = Path.Combine(localApp, "ScriptRunnerAgent");
-                    stateDir = Path.Combine(localApp, "ScriptRunnerAgent", "state");
-                    workDir = Path.Combine(localApp, "ScriptRunnerAgent", "work");
-                }
-
-                // Step 1: Prepare environment & stop existing service
-                reportProgress(10, "Preparing installation environment...");
-                Log($"Target directories: install={installDir}, state={stateDir}");
-                Directory.CreateDirectory(installDir);
-                Directory.CreateDirectory(stateDir);
-                Directory.CreateDirectory(workDir);
-
-                if (isAdmin)
-                {
-                    RunCommand("sc.exe", $"stop {ServiceName}");
-                }
-                KillOtherAgentProcesses();
-                await Task.Delay(500);
-
-                // Clean any pre-existing local device identity so this PC gets a fresh identity and hostname
-                string identityFile = Path.Combine(stateDir, "device.json");
-                if (File.Exists(identityFile))
-                {
-                    try { File.Delete(identityFile); } catch { }
-                }
-                string statusFile = Path.Combine(stateDir, "enrollment-status.json");
-                if (File.Exists(statusFile))
-                {
-                    try { File.Delete(statusFile); } catch { }
-                }
-
-                // Also clean CommonApplicationData state if running in user mode, just in case
-                try
-                {
-                    string commonId = Path.Combine(
-                        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                        "ScriptRunnerAgent", "state", "device.json");
-                    if (File.Exists(commonId)) File.Delete(commonId);
-                }
-                catch { }
-
-                // Step 2: Deploy executable
-                reportProgress(25, "Deploying agent binaries...");
-                string currentExePath = Environment.ProcessPath ?? Environment.GetCommandLineArgs()[0];
-                string targetExePath = Path.Combine(installDir, "ScriptRunnerAgent.exe");
-
-                if (!string.Equals(currentExePath, targetExePath, StringComparison.OrdinalIgnoreCase))
-                {
-                    bool copied = false;
-                    for (int i = 0; i < 5; i++)
-                    {
-                        try
-                        {
-                            File.Copy(currentExePath, targetExePath, overwrite: true);
-                            copied = true;
-                            Log($"Copied agent executable from {currentExePath} to {targetExePath}");
-                            break;
-                        }
-                        catch (Exception ex)
-                        {
-                            Log($"Copy attempt {i + 1} failed: {ex.Message}. Retrying...");
-                            KillOtherAgentProcesses();
-                            await Task.Delay(600);
-                        }
-                    }
-
-                    if (!copied)
+                    try
                     {
                         File.Copy(currentExePath, targetExePath, overwrite: true);
+                        copied = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"Binary copy attempt {attempt} failed ({ex.GetType().Name}); retrying.");
+                        KillOtherAgentProcesses();
+                        await Task.Delay(700);
                     }
                 }
 
-                // Step 3: Write configuration
-                reportProgress(40, "Configuring dashboard endpoint connection...");
-                string targetConfigFile = Path.Combine(installDir, "appsettings.json");
-                string sourceConfigDir = Path.GetDirectoryName(currentExePath) ?? "";
-                string sourceConfigFile = Path.Combine(sourceConfigDir, "appsettings.json");
-
-                string configContent;
-                if (File.Exists(sourceConfigFile))
+                if (!copied)
                 {
-                    configContent = File.ReadAllText(sourceConfigFile);
+                    Log($"FAILED: could not deploy the agent binary to {targetExePath}. Error code {ExitCodes.InstallFailure}.");
+                    return ExitCodes.InstallFailure;
                 }
-                else
-                {
-                    configContent = GetDefaultAppSettings();
-                }
-
-                string endpointUrl = DefaultVercelUrl;
-                string anonKey = DefaultAnonKey;
-                string enrollmentKey = DefaultEnrollmentKey;
-
-                try
-                {
-                    var node = JsonNode.Parse(configContent);
-                    if (node?["ScriptRunner"] is JsonObject sr)
-                    {
-                        sr["DeviceId"] = "";
-                        sr["DeviceApiKey"] = "";
-                        sr["LocalStateDirectory"] = stateDir;
-
-                        string? url = sr["SupabaseUrl"]?.GetValue<string>();
-                        if (!string.IsNullOrWhiteSpace(url) && !url.Contains("localhost") && !url.Contains("your-project"))
-                        {
-                            endpointUrl = url.TrimEnd('/');
-                        }
-                        else
-                        {
-                            sr["SupabaseUrl"] = DefaultVercelUrl;
-                        }
-
-                        string? key = sr["SupabaseAnonKey"]?.GetValue<string>();
-                        if (!string.IsNullOrWhiteSpace(key) && !key.Contains("REPLACE"))
-                        {
-                            anonKey = key;
-                        }
-                        else
-                        {
-                            sr["SupabaseAnonKey"] = DefaultAnonKey;
-                        }
-
-                        string? eKey = sr["EnrollmentKey"]?.GetValue<string>();
-                        if (!string.IsNullOrWhiteSpace(eKey) && !eKey.Contains("REPLACE"))
-                        {
-                            enrollmentKey = eKey;
-                        }
-                        else
-                        {
-                            sr["EnrollmentKey"] = DefaultEnrollmentKey;
-                        }
-                    }
-                    configContent = node?.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) ?? configContent;
-                }
-                catch
-                {
-                    configContent = GetDefaultAppSettings();
-                }
-
-                File.WriteAllText(targetConfigFile, configContent);
-                Log($"Wrote sanitized config to {targetConfigFile}");
-
-                // Step 4: Direct Immediate Enrollment over HTTPS
-                // This ensures the device and hostname appear on the dashboard IMMEDIATELY
-                reportProgress(55, $"Registering {Environment.MachineName} on dashboard...");
-                Log($"Initiating direct enrollment with {endpointUrl} for host {Environment.MachineName}");
-
-                var (enrolled, deviceId, apiKey, orgId) = await EnrollDirectlyAsync(endpointUrl, anonKey, enrollmentKey);
-
-                if (enrolled && !string.IsNullOrEmpty(deviceId) && !string.IsNullOrEmpty(apiKey))
-                {
-                    Log($"Direct enrollment succeeded: DeviceId={deviceId}, OrgId={orgId}");
-                    
-                    var identityJson = new JsonObject
-                    {
-                        ["device_id"] = deviceId,
-                        ["install_id"] = Guid.NewGuid().ToString(),
-                        ["device_api_key"] = apiKey,
-                        ["organization_id"] = orgId,
-                        ["enrollment_status"] = "enrolled",
-                        ["created_at"] = DateTimeOffset.UtcNow.ToString("o"),
-                        ["enrolled_at"] = DateTimeOffset.UtcNow.ToString("o")
-                    };
-                    string idText = identityJson.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
-                    File.WriteAllText(identityFile, idText);
-
-                    var statusJson = new JsonObject
-                    {
-                        ["state"] = "Authorized",
-                        ["device_id"] = deviceId,
-                        ["error"] = null,
-                        ["updated_at"] = DateTimeOffset.UtcNow.ToString("o")
-                    };
-                    string stText = statusJson.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
-                    File.WriteAllText(statusFile, stText);
-
-                    // If admin, also mirror to CommonApplicationData
-                    if (isAdmin)
-                    {
-                        try
-                        {
-                            string commonDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ScriptRunnerAgent", "state");
-                            Directory.CreateDirectory(commonDir);
-                            File.WriteAllText(Path.Combine(commonDir, "device.json"), idText);
-                            File.WriteAllText(Path.Combine(commonDir, "enrollment-status.json"), stText);
-                        }
-                        catch { }
-                    }
-
-                    reportProgress(70, $"Device {Environment.MachineName} registered successfully!");
-
-                    // Send initial heartbeat to mark device online immediately
-                    _ = Task.Run(() => SendInitialHeartbeatAsync(endpointUrl, deviceId, apiKey));
-                }
-                else
-                {
-                    Log("Direct enrollment call did not complete synchronously. Background worker will enroll on startup.");
-                }
-
-                // Step 5: Start background worker / Windows Service
-                // Use a strict CancellationToken so this step NEVER blocks the UI for more than 12 s.
-                reportProgress(85, "Configuring background service...");
-
-                using var svcCts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
-                bool serviceRunning = false;
-                try
-                {
-                    if (isAdmin)
-                    {
-                        serviceRunning = await Task.Run(() => RegisterAndStartService(targetExePath), svcCts.Token);
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    Log("Service registration timed out after 12 s — falling back to worker process.");
-                }
-                catch (Exception svcEx)
-                {
-                    Log($"Service registration error: {svcEx.Message} — falling back to worker process.");
-                }
-
-                if (!serviceRunning)
-                {
-                    Log("Setting up background auto-start via Registry & Task, and spawning worker...");
-                    RegisterUserAutoStart(targetExePath);
-                    StartWorkerDetached(targetExePath);
-                }
-
-                reportProgress(100, $"Installation complete! {Environment.MachineName} is online on the dashboard.");
-                Log("=== Installation completed successfully ===");
-                return true;
             }
-            catch (Exception ex)
+            Log($"Agent binary deployed to {targetExePath}.");
+
+            // Write configuration. Identity/credential fields are always blank
+            // in the on-disk config; the credential lives only in device.json.
+            Report(40, "Writing service configuration.");
+            var config = LoadConfiguration(options);
+            string endpointUrl = GetString(config, "SupabaseUrl") ?? DefaultVercelUrl;
+            if (endpointUrl.Contains("localhost", StringComparison.OrdinalIgnoreCase) ||
+                endpointUrl.Contains("your-project", StringComparison.OrdinalIgnoreCase) ||
+                !endpointUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase))
             {
-                Log($"Installation failed with unhandled exception: {ex}");
-                return false;
+                endpointUrl = DefaultVercelUrl;
             }
-        });
+
+            string anonKey = GetString(config, "SupabaseAnonKey") ?? DefaultAnonKey;
+            string enrollmentKey = GetString(config, "EnrollmentKey") ?? DefaultEnrollmentKey;
+
+            if (config["ScriptRunner"] is not JsonObject sr)
+            {
+                config["ScriptRunner"] = sr = new JsonObject();
+            }
+            sr["SupabaseUrl"] = endpointUrl;
+            sr["SupabaseAnonKey"] = anonKey;
+            sr["EnrollmentKey"] = enrollmentKey;
+            sr["DeviceId"] = "";
+            sr["DeviceApiKey"] = "";
+            sr["LocalStateDirectory"] = stateDir;
+            sr["WorkingDirectory"] = workDir;
+
+            string targetConfigFile = Path.Combine(installDir, "appsettings.json");
+            File.WriteAllText(
+                targetConfigFile,
+                config.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            RestrictFile(targetConfigFile);
+            Log($"Configuration written to {targetConfigFile}.");
+
+            // Enrollment. Reuse a stored credential; otherwise enroll now with
+            // the organization key. The key and the returned device credential
+            // are never logged.
+            Report(55, $"Enrolling {Environment.MachineName} with the organization.");
+            bool enrolledNow = false;
+            if (!string.IsNullOrEmpty(existingApiKey))
+            {
+                Log("Existing device credential is present; skipping re-enrollment to avoid duplicate registrations.");
+                WriteStatusFile(statusFile, "Authorized", deviceId, null);
+                enrolledNow = true;
+            }
+            else
+            {
+                var result = await EnrollDirectlyAsync(endpointUrl, anonKey, enrollmentKey, deviceId, installId);
+                if (result.success && !string.IsNullOrEmpty(result.apiKey))
+                {
+                    identity["device_id"] = result.deviceId ?? deviceId;
+                    identity["device_api_key"] = result.apiKey;
+                    identity["organization_id"] = result.orgId;
+                    identity["enrollment_status"] = "enrolled";
+                    identity["enrolled_at"] = DateTimeOffset.UtcNow.ToString("o");
+                    if (identity["created_at"] is null)
+                    {
+                        identity["created_at"] = DateTimeOffset.UtcNow.ToString("o");
+                    }
+                    SaveIdentity(identityFile, identity);
+                    WriteStatusFile(statusFile, "Authorized", identity["device_id"]?.GetValue<string>() ?? deviceId, null);
+                    Log($"Enrollment completed for device {identity["device_id"]?.GetValue<string>()}.");
+                    enrolledNow = true;
+                }
+                else
+                {
+                    Log($"WARNING: enrollment did not complete ({result.error ?? "no response"}). The service will retry automatically in the background.");
+                    WriteStatusFile(statusFile, "Enrolling", deviceId, result.error);
+                }
+            }
+
+            // Register and start the Windows Service.
+            Report(80, "Installing and starting the Windows Service.");
+            string serviceError;
+            bool serviceRunning = RegisterAndStartService(targetExePath, out serviceError);
+            if (!serviceRunning)
+            {
+                Log($"FAILED: the Windows Service could not be installed or started ({serviceError}). Error code {ExitCodes.InstallFailure}.");
+                return ExitCodes.InstallFailure;
+            }
+            Log("Windows Service installed and running.");
+
+            if (enrolledNow)
+            {
+                await SendInitialHeartbeatAsync(
+                    endpointUrl,
+                    identity["device_id"]?.GetValue<string>() ?? deviceId,
+                    identity["device_api_key"]?.GetValue<string>() ?? string.Empty);
+            }
+
+            Report(100, $"Installation complete. {Environment.MachineName} is installed and the service is running.");
+            Log("=== Installation completed successfully ===");
+            return ExitCodes.Success;
+        }
+        catch (Exception ex)
+        {
+            Log($"FAILED: unexpected installation error ({ex.GetType().Name}: {ex.Message}). Error code {ExitCodes.InstallFailure}.");
+            return ExitCodes.InstallFailure;
+        }
     }
 
-    private static async Task<(bool success, string? deviceId, string? apiKey, string? orgId)> EnrollDirectlyAsync(
-        string baseUrl, string anonKey, string enrollmentKey)
+    // ---------------------------------------------------------------------
+    // Uninstall
+    // ---------------------------------------------------------------------
+
+    public static int Uninstall(bool keepState)
+    {
+        try
+        {
+            Log("=== Uninstallation started ===");
+            Log($"Agent version: {AgentVersion}");
+
+            if (!IsAdministrator())
+            {
+                Log($"FAILED: administrator privileges are required. Error code {ExitCodes.AccessDenied}.");
+                return ExitCodes.AccessDenied;
+            }
+
+            RunCommandTimed("sc.exe", $"stop {ServiceName}", 8000);
+            KillOtherAgentProcesses();
+            Thread.Sleep(600);
+            int deleteExit = RunCommandTimed("sc.exe", $"delete {ServiceName}", 8000);
+            Log($"Service removal exit code: {deleteExit}.");
+
+            string installDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ScriptRunnerAgent");
+            string stateRoot = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ScriptRunnerAgent");
+
+            TryDeleteDirectory(installDir, "installation directory");
+            TryDeleteDirectory(Path.Combine(stateRoot, "work"), "working directory");
+            TryDeleteDirectory(Path.Combine(stateRoot, "packages"), "package directory");
+            if (!keepState)
+            {
+                TryDeleteDirectory(Path.Combine(stateRoot, "state"), "device state");
+            }
+            else
+            {
+                Log("Device state preserved by request.");
+            }
+
+            Log("=== Uninstallation completed successfully ===");
+            return ExitCodes.Success;
+        }
+        catch (Exception ex)
+        {
+            Log($"FAILED: uninstallation error ({ex.GetType().Name}: {ex.Message}). Error code {ExitCodes.InstallFailure}.");
+            return ExitCodes.InstallFailure;
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Configuration and identity
+    // ---------------------------------------------------------------------
+
+    private static JsonObject LoadConfiguration(InstallOptions options)
+    {
+        try
+        {
+            string? path = options.ConfigPath;
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                string besideInstaller = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
+                if (File.Exists(besideInstaller)) path = besideInstaller;
+            }
+
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                Log($"Reading installation configuration from {path}.");
+                if (JsonNode.Parse(File.ReadAllText(path)) is JsonObject parsed)
+                {
+                    return parsed;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"WARNING: configuration file could not be read ({ex.GetType().Name}); using built-in defaults.");
+        }
+
+        Log("No configuration file found next to the installer; using built-in defaults.");
+        return JsonNode.Parse(GetDefaultAppSettings()) as JsonObject ?? new JsonObject();
+    }
+
+    private static string? GetString(JsonObject config, string name) =>
+        config["ScriptRunner"]?[name]?.GetValue<string>();
+
+    private static JsonObject LoadOrCreateIdentity(string identityFile)
+    {
+        try
+        {
+            if (File.Exists(identityFile) &&
+                JsonNode.Parse(File.ReadAllText(identityFile)) is JsonObject existing &&
+                Guid.TryParse(existing["device_id"]?.GetValue<string>(), out var deviceId) &&
+                deviceId != Guid.Empty &&
+                Guid.TryParse(existing["install_id"]?.GetValue<string>(), out var installId) &&
+                installId != Guid.Empty)
+            {
+                return existing;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"WARNING: existing device identity is unreadable ({ex.GetType().Name}); creating a new one.");
+        }
+
+        var identity = new JsonObject
+        {
+            ["device_id"] = Guid.NewGuid().ToString(),
+            ["install_id"] = Guid.NewGuid().ToString(),
+            ["device_api_key"] = "",
+            ["organization_id"] = null,
+            ["enrollment_status"] = "enrolling",
+            ["created_at"] = DateTimeOffset.UtcNow.ToString("o"),
+            ["enrolled_at"] = null
+        };
+        SaveIdentity(identityFile, identity);
+        return identity;
+    }
+
+    private static void SaveIdentity(string identityFile, JsonObject identity)
+    {
+        string tempPath = identityFile + ".tmp";
+        File.WriteAllText(tempPath, identity.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        File.Move(tempPath, identityFile, overwrite: true);
+        RestrictFile(identityFile);
+    }
+
+    private static void WriteStatusFile(string statusFile, string state, string? deviceId, string? error)
+    {
+        try
+        {
+            var status = new JsonObject
+            {
+                ["state"] = state,
+                ["device_id"] = deviceId,
+                ["last_error"] = error,
+                ["updated_at"] = DateTimeOffset.UtcNow.ToString("o")
+            };
+            File.WriteAllText(statusFile, status.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch (Exception ex)
+        {
+            Log($"WARNING: could not write enrollment status file ({ex.GetType().Name}).");
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Enrollment
+    // ---------------------------------------------------------------------
+
+    private static async Task<(bool success, string? deviceId, string? apiKey, string? orgId, string? error)>
+        EnrollDirectlyAsync(string baseUrl, string anonKey, string enrollmentKey, string deviceId, string installId)
     {
         try
         {
             using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
             client.DefaultRequestHeaders.Add("apikey", anonKey);
 
-            string os = RuntimeInformation.OSDescription.Trim();
-            string hostname = Environment.MachineName;
-            string installId = Guid.NewGuid().ToString();
-            string deviceId = Guid.NewGuid().ToString();
-
             string endpoint = $"{baseUrl.TrimEnd('/')}/functions/v1/enroll-device";
-            Log($"Sending POST to {endpoint} with hostname={hostname}, os={os}");
+            Log($"Sending enrollment request for {Environment.MachineName}.");
 
             var payload = new
             {
                 enrollment_key = enrollmentKey,
                 install_id = installId,
                 device_id = deviceId,
-                hostname = hostname,
-                operating_system = os,
-                agent_version = "1.0.0"
+                hostname = Environment.MachineName,
+                operating_system = RuntimeInformation.OSDescription.Trim(),
+                agent_version = AgentVersion
             };
 
             using var response = await client.PostAsJsonAsync(endpoint, payload);
             string responseBody = await response.Content.ReadAsStringAsync();
-            Log($"Enrollment HTTP {(int)response.StatusCode}: {responseBody}");
+            Log($"Enrollment HTTP status {(int)response.StatusCode}.");
 
             if (response.IsSuccessStatusCode)
             {
                 var doc = JsonNode.Parse(responseBody);
                 string? resDeviceId = doc?["device_id"]?.GetValue<string>() ?? deviceId;
                 string? resApiKey = doc?["api_key"]?.GetValue<string>();
-                string? resOrgId = doc?["organization_id"]?.GetValue<string>() ?? DefaultEnrollmentKey;
+                string? resOrgId = doc?["organization_id"]?.GetValue<string>();
 
-                return (true, resDeviceId, resApiKey, resOrgId);
+                // Never log the response body: it contains the permanent device credential.
+                return (true, resDeviceId, resApiKey, resOrgId, null);
             }
+
+            string? error = null;
+            try
+            {
+                var doc = JsonNode.Parse(responseBody);
+                error = doc?["error"]?.GetValue<string>() ?? doc?["message"]?.GetValue<string>();
+            }
+            catch
+            {
+                // Response was not JSON; do not log the raw body in case it echoes a credential.
+            }
+
+            return (false, null, null, null, $"HTTP {(int)response.StatusCode}{(string.IsNullOrWhiteSpace(error) ? "" : ": " + error)}");
         }
         catch (Exception ex)
         {
-            Log($"Direct enrollment exception: {ex.Message}");
+            return (false, null, null, null, $"{ex.GetType().Name}");
         }
-
-        return (false, null, null, null);
     }
 
     private static async Task SendInitialHeartbeatAsync(string baseUrl, string deviceId, string apiKey)
     {
+        if (string.IsNullOrEmpty(apiKey)) return;
+
         try
         {
             using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-            
-            // 1. Authenticate to get JWT
+
             string authEndpoint = $"{baseUrl.TrimEnd('/')}/functions/v1/device-auth";
-            var authPayload = new { device_id = deviceId, api_key = apiKey };
-            using var authRes = await client.PostAsJsonAsync(authEndpoint, authPayload);
+            using var authRes = await client.PostAsJsonAsync(authEndpoint, new { device_id = deviceId, api_key = apiKey });
             if (!authRes.IsSuccessStatusCode) return;
 
             string authBody = await authRes.Content.ReadAsStringAsync();
-            var authDoc = JsonNode.Parse(authBody);
-            string? token = authDoc?["access_token"]?.GetValue<string>();
+            string? token = JsonNode.Parse(authBody)?["access_token"]?.GetValue<string>();
             if (string.IsNullOrEmpty(token)) return;
 
-            // 2. Send heartbeat to agent-gateway
             string gatewayEndpoint = $"{baseUrl.TrimEnd('/')}/functions/v1/agent-gateway";
-            client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-            var hbPayload = new
+            client.DefaultRequestHeaders.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+
+            await client.PostAsJsonAsync(gatewayEndpoint, new
             {
                 action = "heartbeat",
                 device_id = deviceId,
                 hostname = Environment.MachineName,
-                agent_version = "1.0.0",
+                agent_version = AgentVersion,
                 operating_system = RuntimeInformation.OSDescription.Trim(),
                 service_status = "running",
-                is_elevated = IsAdministrator()
-            };
-            await client.PostAsJsonAsync(gatewayEndpoint, hbPayload);
-            Log("Initial live heartbeat dispatched successfully.");
+                is_elevated = true
+            });
+            Log("Initial heartbeat sent.");
         }
         catch (Exception ex)
         {
-            Log($"Initial heartbeat exception: {ex.Message}");
+            Log($"WARNING: initial heartbeat failed ({ex.GetType().Name}); the service will report shortly.");
         }
     }
 
-    private static bool RegisterAndStartService(string targetExePath)
+    // ---------------------------------------------------------------------
+    // Service management
+    // ---------------------------------------------------------------------
+
+    private static bool RegisterAndStartService(string targetExePath, out string error)
     {
+        error = string.Empty;
         try
         {
-            Log("Registering Windows Service via sc.exe...");
-
-            // Stop and delete any existing instance cleanly
-            RunCommandTimed("sc.exe", $"stop {ServiceName}", 4000);
+            Log("Registering the Windows Service.");
+            RunCommandTimed("sc.exe", $"stop {ServiceName}", 6000);
             Thread.Sleep(400);
-            RunCommandTimed("sc.exe", $"delete {ServiceName}", 4000);
+            RunCommandTimed("sc.exe", $"delete {ServiceName}", 6000);
             Thread.Sleep(500);
 
-            // Build the bin path with proper quoting for sc.exe
-            // sc.exe requires the binPath value to be wrapped in escaped quotes
             string binPath = $"\"{targetExePath}\" --service";
-            int createExit = RunCommandTimed("sc.exe",
-                $"create {ServiceName} binPath= \"{binPath}\" start= auto DisplayName= \"ScriptRunner Authorized Agent\"",
-                6000);
-            Log($"sc.exe create exit code: {createExit}");
-
+            int createExit = RunCommandTimed(
+                "sc.exe",
+                $"create {ServiceName} binPath= \"{binPath}\" start= auto DisplayName= \"ScriptRunner Authorized Agent\" obj= LocalSystem",
+                8000);
+            Log($"Service creation exit code: {createExit}.");
             if (createExit != 0)
             {
-                Log($"sc.exe create failed (exit {createExit}). Service install unavailable.");
+                error = $"sc.exe create exited with {createExit}";
                 return false;
             }
 
-            RunCommandTimed("sc.exe",
+            RunCommandTimed(
+                "sc.exe",
                 $"description {ServiceName} \"Authorized corporate background execution agent for remote PowerShell administration.\"",
-                3000);
-            RunCommandTimed("sc.exe",
+                4000);
+            RunCommandTimed(
+                "sc.exe",
                 $"failure {ServiceName} reset= 86400 actions= restart/5000/restart/10000/restart/30000",
-                3000);
+                4000);
 
-            int startExit = RunCommandTimed("sc.exe", $"start {ServiceName}", 6000);
-            Log($"sc.exe start exit code: {startExit}");
-            Thread.Sleep(1200);
+            int startExit = RunCommandTimed("sc.exe", $"start {ServiceName}", 8000);
+            Log($"Service start exit code: {startExit}.");
 
-            // Verify the service actually started
-            string queryOut = RunCommandWithOutput("sc.exe", $"query {ServiceName}", 4000);
-            if (queryOut.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
+            // sc.exe returns 1056 when the service is already running.
+            for (int attempt = 0; attempt < 10; attempt++)
             {
-                Log("Windows Service ScriptRunnerAgent is confirmed RUNNING.");
-                return true;
+                string query = RunCommandWithOutput("sc.exe", $"query {ServiceName}", 5000);
+                if (query.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+                Thread.Sleep(800);
             }
 
-            Log($"Service query after start: {queryOut.Trim()}");
+            error = "service did not reach the RUNNING state";
+            return false;
         }
         catch (Exception ex)
         {
-            Log($"RegisterAndStartService exception: {ex.Message}");
+            error = ex.GetType().Name;
+            return false;
         }
-
-        return false;
     }
 
     private static int RunCommandTimed(string fileName, string arguments, int timeoutMs)
@@ -540,14 +692,14 @@ public static class AgentInstaller
             if (!proc.WaitForExit(timeoutMs))
             {
                 try { proc.Kill(); } catch { }
-                Log($"Process '{fileName} {arguments}' timed out after {timeoutMs} ms");
+                Log($"Process '{fileName}' timed out after {timeoutMs} ms.");
                 return -1;
             }
             return proc.ExitCode;
         }
         catch (Exception ex)
         {
-            Log($"RunCommandTimed '{fileName}' error: {ex.Message}");
+            Log($"Process '{fileName}' failed to run ({ex.GetType().Name}).");
             return -1;
         }
     }
@@ -569,7 +721,6 @@ public static class AgentInstaller
                 }
             };
             proc.Start();
-            // Read output asynchronously to avoid pipe deadlock
             var outputTask = proc.StandardOutput.ReadToEndAsync();
             if (!proc.WaitForExit(timeoutMs))
             {
@@ -580,80 +731,81 @@ public static class AgentInstaller
         }
         catch (Exception ex)
         {
-            Log($"RunCommandWithOutput '{fileName}' error: {ex.Message}");
+            Log($"Process '{fileName}' failed to run ({ex.GetType().Name}).");
             return string.Empty;
         }
     }
 
-    private static void RegisterUserAutoStart(string targetExePath)
+    // ---------------------------------------------------------------------
+    // Filesystem ACLs
+    // ---------------------------------------------------------------------
+
+    private static void RestrictDirectory(string path)
     {
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
-            if (key != null)
+            var security = new DirectorySecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+            security.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            new DirectoryInfo(path).SetAccessControl(security);
+        }
+        catch (Exception ex)
+        {
+            Log($"WARNING: could not restrict permissions on {path} ({ex.GetType().Name}).");
+        }
+    }
+
+    private static void RestrictFile(string path)
+    {
+        try
+        {
+            var security = new FileSecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            security.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                FileSystemRights.FullControl, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                FileSystemRights.FullControl, AccessControlType.Allow));
+            new FileInfo(path).SetAccessControl(security);
+        }
+        catch (Exception ex)
+        {
+            Log($"WARNING: could not restrict permissions on {path} ({ex.GetType().Name}).");
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+        catch
+        {
+            // Best effort.
+        }
+    }
+
+    private static void TryDeleteDirectory(string path, string description)
+    {
+        try
+        {
+            if (Directory.Exists(path))
             {
-                string cmd = $"\"{targetExePath}\" --worker";
-                key.SetValue("ScriptRunnerAgent", cmd);
-                Log("Registered auto-start in HKCU Run key.");
+                Directory.Delete(path, recursive: true);
+                Log($"Removed {description}: {path}.");
             }
         }
         catch (Exception ex)
         {
-            Log($"RegisterUserAutoStart HKCU Run error: {ex.Message}");
-        }
-
-        // Also try scheduled task (both elevated and standard user support)
-        try
-        {
-            RunCommand("schtasks.exe", $"/create /tn \"{ServiceName}\" /tr \"\\\"{targetExePath}\\\" --worker\" /sc onlogon /f");
-        }
-        catch { }
-    }
-
-    private static void StartWorkerDetached(string targetExePath)
-    {
-        try
-        {
-            var psi = new ProcessStartInfo
-            {
-                FileName = targetExePath,
-                Arguments = "--worker",
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                WindowStyle = ProcessWindowStyle.Hidden,
-                WorkingDirectory = Path.GetDirectoryName(targetExePath)
-            };
-            Process.Start(psi);
-            Log("Detached background worker process spawned successfully.");
-        }
-        catch (Exception ex)
-        {
-            Log($"StartWorkerDetached exception: {ex.Message}");
-        }
-    }
-
-    private static int RunCommand(string fileName, string arguments)
-    {
-        try
-        {
-            using var proc = new Process
-            {
-                StartInfo = new ProcessStartInfo
-                {
-                    FileName = fileName,
-                    Arguments = arguments,
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                }
-            };
-            proc.Start();
-            proc.WaitForExit(10000);
-            return proc.ExitCode;
-        }
-        catch
-        {
-            return -1;
+            Log($"WARNING: could not remove {description} {path} ({ex.GetType().Name}).");
         }
     }
 
@@ -684,7 +836,10 @@ public static class AgentInstaller
     ""EnableSecurityEventLog"": false,
     ""MinimumEventLevel"": 3,
     ""MaxEventsPerScan"": 200,
-    ""RequirePackageSignature"": false
+    ""MaxPackageDownloadBytes"": 4294967296,
+    ""RequirePackageSignature"": false,
+    ""DeploymentWorkingDirectory"": """",
+    ""RmmStateDirectory"": """"
   },
   ""Logging"": {
     ""LogLevel"": {

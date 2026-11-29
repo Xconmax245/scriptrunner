@@ -122,7 +122,7 @@ export default async function DeploymentDetailPage({
             <p style={{ fontSize: 12, color: "var(--text-tertiary)" }}>No attempts recorded.</p>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              {(attempts ?? []).map((attempt: any) => (
+              {(attempts ?? []).map((attempt) => (
                 <div key={attempt.id} style={{ border: "1px solid var(--border-subtle)", borderRadius: "var(--radius-md)", overflow: "hidden" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "8px 12px", background: "var(--bg-overlay)", fontSize: 12 }}>
                     <span>Attempt #{attempt.attempt_number} · <span className={stateBadge(attempt.state)}>{attempt.state}</span></span>

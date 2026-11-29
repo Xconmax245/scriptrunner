@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/server";
-import { getAuthenticatedUser } from "@/lib/auth/authorization";
+import {
+  HttpError,
+  requireAdmin,
+  requireUser,
+} from "@/lib/auth/authorization";
 
 export const dynamic = "force-dynamic";
 
@@ -12,10 +16,12 @@ export async function GET(
 ) {
   try {
     const { id } = await params;
-    const supabase = createServiceClient();
 
-    // Check user authentication if from dashboard
-    const user = await getAuthenticatedUser();
+    // Package binaries are never public. Authenticate before any lookup, then
+    // require an owner/administrator of the package's owning organization.
+    await requireUser();
+
+    const supabase = createServiceClient();
 
     // Find the package version or deployment job by id
     let { data: version } = await supabase
@@ -35,7 +41,7 @@ export async function GET(
       if (job?.software_package_versions) {
         version = Array.isArray(job.software_package_versions)
           ? job.software_package_versions[0]
-          : (job.software_package_versions as any);
+          : job.software_package_versions;
       }
     }
 
@@ -43,18 +49,9 @@ export async function GET(
       return new NextResponse("Package not found", { status: 404 });
     }
 
-    // If an authenticated user is requesting this, enforce that they belong to the organization
-    if (user) {
-      const { data: member } = await supabase
-        .from("organization_members")
-        .select("role")
-        .eq("organization_id", version.organization_id)
-        .eq("user_id", user.id)
-        .maybeSingle();
-
-      if (!member) {
-        return new NextResponse("Forbidden: Package belongs to another organization", { status: 403 });
-      }
+    const admin = await requireAdmin(version.organization_id);
+    if (admin.organizationId !== version.organization_id) {
+      return new NextResponse("Forbidden", { status: 403 });
     }
 
     // Generate a short-lived 15-minute signed download URL
@@ -69,8 +66,11 @@ export async function GET(
 
     // Redirect to the private signed Supabase Storage URL
     return NextResponse.redirect(signed.signedUrl, 307);
-  } catch (error: any) {
+  } catch (error) {
+    if (error instanceof HttpError) {
+      return new NextResponse(error.message, { status: error.status });
+    }
     console.error("Error serving package download:", error);
-    return new NextResponse(error.message || "Download error", { status: 500 });
+    return new NextResponse(error instanceof Error ? error.message : "Download error", { status: 500 });
   }
 }

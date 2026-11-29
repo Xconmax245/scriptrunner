@@ -1,10 +1,9 @@
 import { createClient } from "@/lib/supabase/server";
-import { redirect } from "next/navigation";
 import { JobStateBadge } from "@/components/jobs/JobStateBadge";
 import { JobDetailsClient } from "@/components/jobs/JobDetailsClient";
 import { formatDistanceToNow, format } from "date-fns";
 import Link from "next/link";
-import { ArrowLeft, Terminal, Clock, ShieldCheck, Cpu } from "lucide-react";
+import { ArrowLeft, Terminal } from "lucide-react";
 import { PageTransition } from "@/components/layout/PageTransition";
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
@@ -15,25 +14,6 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 export default async function JobDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const supabase = await createClient();
-  let user: { id: string } | null = null;
-  try {
-    const { data } = await supabase.auth.getUser();
-    user = data.user;
-  } catch {}
-
-  let canCancel = true;
-  if (user) {
-    try {
-      const { data: membership } = await supabase
-        .from("organization_members")
-        .select("organization_id, role")
-        .eq("user_id", user.id)
-        .limit(1)
-        .single();
-      canCancel = !membership || ["owner", "administrator", "operator"].includes(membership.role);
-    } catch {}
-  }
-
   const { data: job } = await supabase
     .from("jobs")
     .select("*, devices(display_name, hostname)")

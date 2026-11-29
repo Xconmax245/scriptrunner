@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { requireSuperAdmin } from "@/lib/auth/authorization";
-import { ShieldAlert, Building2, CreditCard, LayoutDashboard, ArrowLeft, Activity } from "lucide-react";
+import { ShieldAlert, Building2, CreditCard, LayoutDashboard, ArrowLeft } from "lucide-react";
 
 export const dynamic = "force-dynamic";
 

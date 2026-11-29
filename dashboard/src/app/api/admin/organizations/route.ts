@@ -4,7 +4,7 @@ import { requireSuperAdmin, httpErrorResponse } from "@/lib/auth/authorization";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
     await requireSuperAdmin();
     const service = createServiceClient();

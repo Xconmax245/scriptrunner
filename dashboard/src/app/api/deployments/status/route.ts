@@ -5,20 +5,23 @@ import {
   retryDeployment,
   getDeploymentById,
 } from "@/lib/rmm/deploymentStore";
-import { requireAdmin, httpErrorResponse } from "@/lib/auth/authorization";
+import { requireAdmin, httpErrorResponse, HttpError } from "@/lib/auth/authorization";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
     const admin = await requireAdmin();
     const list = await getAllDeployments(admin.organizationId);
     return NextResponse.json({ deployments: list });
-  } catch (error: any) {
-    if (error?.status) {
+  } catch (error) {
+    if (error instanceof HttpError) {
       return httpErrorResponse(error);
     }
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Internal server error" },
+      { status: 500 }
+    );
   }
 }
 
@@ -51,10 +54,13 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
-  } catch (error: any) {
-    if (error?.status) {
+  } catch (error) {
+    if (error instanceof HttpError) {
       return httpErrorResponse(error);
     }
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Internal server error" },
+      { status: 500 }
+    );
   }
 }

@@ -2,16 +2,10 @@
 
 import React, { useState } from "react";
 import {
-  Building2,
   Plus,
-  ShieldCheck,
-  ShieldAlert,
   Edit,
-  RotateCcw,
-  Check,
   X,
   Search,
-  ExternalLink,
 } from "lucide-react";
 
 export interface OrgItem {
@@ -106,8 +100,8 @@ export function OrganizationsManager({ initialOrgs }: Props) {
         setNewName("");
         setNewSlug("");
       }
-    } catch (err: any) {
-      setStatusMessage(err.message || "Network error");
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : "Network error");
     } finally {
       setIsSubmitting(false);
     }

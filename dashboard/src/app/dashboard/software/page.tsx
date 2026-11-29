@@ -3,7 +3,20 @@ import { adminPageContext } from "@/lib/rmm/page-auth";
 import { getAllDeployments } from "@/lib/rmm/deploymentStore";
 import { DirectDeploymentForm } from "@/components/software/DirectDeploymentForm";
 import { PageTransition } from "@/components/layout/PageTransition";
-import { Package, ShieldCheck } from "lucide-react";
+import type { Database } from "@/types/database";
+import { Package } from "lucide-react";
+
+type DeviceRow = Database["public"]["Tables"]["devices"]["Row"];
+type DeviceSummary = Pick<
+  DeviceRow,
+  | "id"
+  | "hostname"
+  | "display_name"
+  | "operating_system"
+  | "agent_version"
+  | "last_seen_at"
+  | "enrollment_status"
+>;
 
 export const metadata = { title: "Software Deployment" };
 export const dynamic = "force-dynamic";
@@ -18,7 +31,7 @@ export default async function SoftwarePage({
   const supabase = createServiceClient();
 
   // Fetch enrolled devices
-  let devices: any[] = [];
+  let devices: DeviceSummary[] = [];
   try {
     const { data } = await supabase
       .from("devices")

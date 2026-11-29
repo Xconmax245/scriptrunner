@@ -14,6 +14,22 @@ export async function adminPageContext(nextPath: string): Promise<AdminContext> 
   }
 }
 
+/**
+ * Page-level guard for a specific organization. Used by detail pages that only
+ * discover the owning organization after loading the record: the caller must
+ * still be an owner/administrator of that exact organization.
+ */
+export async function adminPageContextForOrganization(
+  organizationId: string,
+  nextPath: string
+): Promise<AdminContext> {
+  try {
+    return await requireAdmin(organizationId);
+  } catch {
+    redirect(`/auth/sign-in?returnUrl=${encodeURIComponent(nextPath)}`);
+  }
+}
+
 export function formatWhen(value: string | null | undefined): string {
   if (!value) return "Never";
   const date = new Date(value);

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { storePackageFile, createDeployments, DetectionRule } from "@/lib/rmm/deploymentStore";
 import { createServiceClient } from "@/lib/supabase/server";
-import { requireAdmin, httpErrorResponse } from "@/lib/auth/authorization";
+import { requireAdmin, httpErrorResponse, HttpError } from "@/lib/auth/authorization";
 
 export const dynamic = "force-dynamic";
 
@@ -142,13 +142,13 @@ export async function POST(req: NextRequest) {
       package: storedPkg,
       jobs: createdJobs,
     });
-  } catch (error: any) {
-    if (error?.status) {
+  } catch (error) {
+    if (error instanceof HttpError) {
       return httpErrorResponse(error);
     }
     console.error("Direct software deployment failed:", error);
     return NextResponse.json(
-      { error: error.message || "Failed to initiate software deployment." },
+      { error: error instanceof Error ? error.message : "Failed to initiate software deployment." },
       { status: 500 }
     );
   }

@@ -24,7 +24,8 @@ export default async function DownloadsPage() {
     .eq("organization_id", admin.organizationId)
     .maybeSingle();
 
-  const planName = (sub?.subscription_plans as any)?.name || "Enterprise";
+  const planName =
+    (sub?.subscription_plans as { name?: string } | null)?.name || "Enterprise";
   const deviceLimit = sub?.device_limit || 10000;
 
   // 3. Count Enrolled Devices

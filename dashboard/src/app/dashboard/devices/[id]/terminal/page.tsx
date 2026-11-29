@@ -1,8 +1,9 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { ArrowLeft, ShieldAlert } from "lucide-react";
 import { createServiceClient } from "@/lib/supabase/server";
 import { getAuthenticatedUser } from "@/lib/auth/authorization";
+import { adminPageContextForOrganization } from "@/lib/rmm/page-auth";
 import { WorkingTerminal } from "@/components/terminal/WorkingTerminal";
 import { PageTransition } from "@/components/layout/PageTransition";
 
@@ -15,6 +16,11 @@ export default async function TerminalPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
+  const user = await getAuthenticatedUser();
+  if (!user) {
+    redirect(`/auth/sign-in?returnUrl=${encodeURIComponent(`/dashboard/devices/${id}/terminal`)}`);
+  }
+
   const service = createServiceClient();
 
   const { data: device, error } = await service
@@ -27,21 +33,13 @@ export default async function TerminalPage({
 
   if (error || !device) notFound();
 
-  const user = await getAuthenticatedUser();
-  let canManage = true;
-  if (user) {
-    try {
-      const { data: membership } = await service
-        .from("organization_members")
-        .select("role")
-        .eq("organization_id", device.organization_id)
-        .eq("user_id", user.id)
-        .maybeSingle();
-      canManage = !membership || membership?.role === "owner" || membership?.role === "administrator";
-    } catch {
-      canManage = true;
-    }
-  }
+  // Verify owner/administrator membership of the device's exact organization
+  // before rendering the terminal. Missing membership is never a pass.
+  await adminPageContextForOrganization(
+    device.organization_id,
+    `/dashboard/devices/${id}/terminal`
+  );
+  const canManage = true;
 
   const now = Date.now();
   const isOnline =
@@ -55,7 +53,8 @@ export default async function TerminalPage({
     isOnline,
   };
 
-  const statusReason = (device.metadata as any)?.status_reason ?? null;
+  const statusReason =
+    (device.metadata as { status_reason?: string } | null)?.status_reason ?? null;
 
   return (
     <PageTransition>

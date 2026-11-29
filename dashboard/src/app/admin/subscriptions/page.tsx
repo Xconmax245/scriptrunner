@@ -1,6 +1,6 @@
 import { createServiceClient } from "@/lib/supabase/server";
 import { requireSuperAdmin } from "@/lib/auth/authorization";
-import { CreditCard, Check, Layers, ArrowUpRight } from "lucide-react";
+import { Layers } from "lucide-react";
 
 export const metadata = { title: "Manage Subscriptions — Super Admin" };
 export const dynamic = "force-dynamic";
@@ -38,7 +38,7 @@ export default async function AdminSubscriptionsPage() {
         </h3>
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 16 }}>
-          {(plans || []).map((p: any) => (
+          {(plans || []).map((p) => (
             <div
               key={p.id}
               className="card"
@@ -106,9 +106,11 @@ export default async function AdminSubscriptionsPage() {
                   </td>
                 </tr>
               ) : (
-                (subscriptions || []).map((sub: any) => {
-                  const org = sub.organizations;
-                  const plan = sub.subscription_plans;
+                (subscriptions || []).map((sub) => {
+                  const org = Array.isArray(sub.organizations) ? sub.organizations[0] : sub.organizations;
+                  const plan = Array.isArray(sub.subscription_plans)
+                    ? sub.subscription_plans[0]
+                    : sub.subscription_plans;
 
                   return (
                     <tr key={sub.id}>

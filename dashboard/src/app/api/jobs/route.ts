@@ -7,7 +7,7 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/server";
-import { clientIp, httpErrorResponse, requireAdmin } from "@/lib/auth/authorization";
+import { clientIp, httpErrorResponse, requireAdmin, requireUser } from "@/lib/auth/authorization";
 import { z } from "zod";
 import crypto from "crypto";
 
@@ -53,21 +53,43 @@ export async function POST(req: NextRequest) {
     idempotency_key,
   } = parsed.data;
 
-  const organization_id =
-    parsed.data.organization_id ||
-    process.env.NEXT_PUBLIC_DEFAULT_ORG_ID ||
-    "00000000-0000-0000-0000-000000000001";
+  const supabase = createServiceClient();
 
-  // Command execution is never available anonymously: require an authenticated
-  // owner/administrator of the target organization.
+  // Command execution is never available anonymously. The organization is
+  // derived from the target device, never from a client-supplied id or a
+  // default organization, and the caller must be an owner/administrator of it.
   let admin;
+  let organization_id: string;
   try {
-    admin = await requireAdmin(organization_id);
+    await requireUser();
+
+    const { data: device } = await supabase
+      .from("devices")
+      .select("id, enrollment_status, organization_id")
+      .eq("id", device_id)
+      .maybeSingle();
+
+    if (!device) {
+      return NextResponse.json({ error: "Device not found" }, { status: 404 });
+    }
+
+    // A caller cannot smuggle in another organization id.
+    if (parsed.data.organization_id && parsed.data.organization_id !== device.organization_id) {
+      return NextResponse.json({ error: "Device not found" }, { status: 404 });
+    }
+
+    admin = await requireAdmin(device.organization_id);
+    organization_id = device.organization_id;
+
+    if (device.enrollment_status !== "enrolled") {
+      return NextResponse.json(
+        { error: "Device is not enrolled in this organization" },
+        { status: 404 }
+      );
+    }
   } catch (error) {
     return httpErrorResponse(error);
   }
-
-  const supabase = createServiceClient();
 
   // Enforce script size limit from org settings
   const { data: settings } = await supabase
@@ -82,21 +104,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       { error: `Script too large: ${scriptBytes} bytes (max ${maxBytes})` },
       { status: 413 }
-    );
-  }
-
-  // Verify device is enrolled in this org and not revoked
-  const { data: device } = await supabase
-    .from("devices")
-    .select("id, enrollment_status, organization_id")
-    .eq("id", device_id)
-    .eq("organization_id", organization_id)
-    .single();
-
-  if (!device || device.enrollment_status !== "enrolled") {
-    return NextResponse.json(
-      { error: "Device not found or not enrolled in this organization" },
-      { status: 404 }
     );
   }
 

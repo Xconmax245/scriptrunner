@@ -14,9 +14,9 @@
 .PARAMETER SupabaseUrl
     Base URL of the ScriptRunner Supabase project, e.g. https://abc.supabase.co
 
-.PARAMETER EnrollmentKey
-    Organization-level enrollment key generated once in
-    Dashboard > Devices > Enrollment policy. This is NOT a per-device token.
+    The organization enrollment key is read from appsettings.json (next to this
+    script or supplied with -ConfigPath). It is deliberately NOT a parameter so
+    the secret never appears in the process command line or shell history.
 
 .PARAMETER SupabaseAnonKey
     Public anon key for the Supabase project. If omitted, the value shipped in the
@@ -29,6 +29,15 @@
 .PARAMETER FreshIdentity
     Delete any previously generated device identity and enroll as a new device.
 
+.PARAMETER ConfigPath
+    Path to an appsettings.json containing SupabaseUrl, SupabaseAnonKey and
+    EnrollmentKey. Recommended for unattended installs so secrets never appear
+    in the process command line.
+
+.PARAMETER Silent
+    Suppress progress output (unattended deployment). No interactive input is
+    ever requested, with or without this switch.
+
 .PARAMETER InstallDir
     Target directory for agent binaries. Default: $env:ProgramFiles\ScriptRunnerAgent
 
@@ -37,19 +46,21 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)]
+    [Parameter(Mandatory = $false)]
     [string]$SupabaseUrl,
-
-    [Parameter(Mandatory = $true)]
-    [string]$EnrollmentKey,
 
     [Parameter(Mandatory = $false)]
     [string]$SupabaseAnonKey,
+
+    [Parameter(Mandatory = $false)]
+    [string]$ConfigPath,
 
     [ValidateSet("VirtualServiceAccount", "LocalSystem")]
     [string]$ServiceAccount = "VirtualServiceAccount",
 
     [switch]$FreshIdentity,
+
+    [switch]$Silent,
 
     [string]$InstallDir = "$env:ProgramFiles\ScriptRunnerAgent",
     [string]$StateDir = "$env:ProgramData\ScriptRunnerAgent\state"
@@ -59,16 +70,58 @@ $ErrorActionPreference = "Stop"
 $serviceName = "ScriptRunnerAgent"
 $identityFile = Join-Path $StateDir "device.json"
 $statusFile = Join-Path $StateDir "enrollment-status.json"
+$logDir = Join-Path $env:ProgramData "ScriptRunner\Logs"
+$logFile = Join-Path $logDir "installer.log"
 
-Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "  ScriptRunner Authorized Windows Agent Installation" -ForegroundColor Cyan
-Write-Host "==========================================================" -ForegroundColor Cyan
+function Write-InstallerLog {
+    param([string]$Message)
+    try {
+        New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+        Add-Content -Path $logFile -Value "[$(Get-Date -Format o)] [powershell] $Message"
+    } catch { }
+}
+
+function Write-Step {
+    param([string]$Message, [string]$Color = "Green")
+    Write-InstallerLog $Message
+    if (-not $Silent) { Write-Host $Message -ForegroundColor $Color }
+}
+
+Write-InstallerLog "=== PowerShell installation started (version 1.0.0) ==="
+
+if (-not $Silent) {
+    Write-Host "==========================================================" -ForegroundColor Cyan
+    Write-Host "  ScriptRunner Authorized Windows Agent Installation" -ForegroundColor Cyan
+    Write-Host "==========================================================" -ForegroundColor Cyan
+}
 
 # 1. Require Administrator
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
+    Write-InstallerLog "FAILED: administrator privileges are required (5)."
     Write-Error "Administrator privileges are required to install the ScriptRunner Windows Service. Rerun from an elevated PowerShell window."
-    exit 1
+    exit 5
+}
+
+# 1b. Resolve endpoint and enrollment configuration from a file when not supplied.
+$settingsFile = if ($ConfigPath) { $ConfigPath } else { Join-Path $PSScriptRoot "appsettings.json" }
+$EnrollmentKey = $null
+if (Test-Path $settingsFile) {
+    try {
+        $fileSettings = Get-Content -Path $settingsFile -Raw | ConvertFrom-Json
+        if (-not $SupabaseUrl -and $fileSettings.ScriptRunner.SupabaseUrl) { $SupabaseUrl = $fileSettings.ScriptRunner.SupabaseUrl }
+        if (-not $SupabaseAnonKey -and $fileSettings.ScriptRunner.SupabaseAnonKey) { $SupabaseAnonKey = $fileSettings.ScriptRunner.SupabaseAnonKey }
+        $EnrollmentKey = $fileSettings.ScriptRunner.EnrollmentKey
+        Write-InstallerLog "Installation configuration loaded from $settingsFile."
+    } catch {
+        Write-InstallerLog "WARNING: configuration file could not be parsed ($($_.Exception.GetType().Name))."
+    }
+}
+
+if (-not $SupabaseUrl -or -not $EnrollmentKey) {
+    Write-InstallerLog "FAILED: SupabaseUrl and enrollment configuration are required (1603)."
+    Write-Error "SupabaseUrl and EnrollmentKey are required. Supply them with -ConfigPath or appsettings.json next to the installer; the enrollment key is never accepted on the command line."
+    exit 1603
 }
 
 # 2. Informed authorization notice (no stealth installation)
@@ -93,12 +146,14 @@ if (-not $SupabaseAnonKey) {
     }
 }
 if (-not $SupabaseAnonKey) {
+    Write-InstallerLog "FAILED: SupabaseAnonKey is missing (1603)."
     Write-Error "SupabaseAnonKey is required (public anon key). It must never be the service-role key."
-    exit 1
+    exit 1603
 }
 if ($SupabaseAnonKey -match "service_role") {
+    Write-InstallerLog "FAILED: a service-role key was supplied; refusing to install (1603)."
     Write-Error "Refusing to install with a service-role key. Use the project's public anon key."
-    exit 1
+    exit 1603
 }
 
 # 4. Create directories
@@ -116,8 +171,9 @@ if (Test-Path (Join-Path $sourceDir "ScriptRunnerAgent.exe")) {
 } elseif (Test-Path (Join-Path $sourceDir "..\publish\ScriptRunnerAgent.exe")) {
     Copy-Item -Path (Join-Path $sourceDir "..\publish\*") -Destination $InstallDir -Recurse -Force
 } else {
+    Write-InstallerLog "FAILED: ScriptRunnerAgent.exe was not found next to the installer (1603)."
     Write-Error "ScriptRunnerAgent.exe was not found next to this installer."
-    exit 1
+    exit 1603
 }
 
 # 6. Preserve or reset device identity
@@ -257,9 +313,11 @@ $binaryPresent = Test-Path $binaryPath
 $configPresent = Test-Path $configFile
 
 if (-not ($serviceRunning -and $binaryPresent -and $configPresent)) {
+    Write-InstallerLog "FAILED: service=$($service.Status), binary=$binaryPresent, config=$configPresent (1603)."
     Write-Error "Installation checks failed: service=$($service.Status), binary=$binaryPresent, config=$configPresent. See the Application event log (Source: ScriptRunnerAgent)."
-    exit 1
+    exit 1603
 }
+Write-InstallerLog "Windows Service installed and running."
 
 # 11. Report local success immediately; backend registration may still be retrying.
 Write-Host ""
@@ -312,3 +370,4 @@ if ($finalState) {
 
 Write-Host ""
 Write-Host "Local installation checks passed." -ForegroundColor Green
+Write-InstallerLog "=== PowerShell installation completed successfully ==="

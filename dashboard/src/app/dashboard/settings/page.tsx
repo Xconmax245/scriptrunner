@@ -1,15 +1,13 @@
 import { createClient } from "@/lib/supabase/server";
+import { redirect } from "next/navigation";
+import { adminPageContext } from "@/lib/rmm/page-auth";
 import { formatDistanceToNow, format } from "date-fns";
 import {
   Shield,
   Users,
   Sliders,
-  Clock,
   HardDrive,
-  FileText,
   KeyRound,
-  AlertCircle,
-  CheckCircle2,
 } from "lucide-react";
 import { SettingsForm } from "@/components/settings/SettingsForm";
 import { updateRmmSettingsAction } from "@/lib/rmm/actions";
@@ -20,12 +18,23 @@ export const metadata = {
   title: "Organization Settings",
 };
 
+type MemberWithOrganization = {
+  role: string;
+  organization: {
+    id: string;
+    name: string;
+    slug: string;
+    created_at: string;
+  };
+};
+
 export default async function SettingsPage({
   searchParams,
 }: {
   searchParams: Promise<{ error?: string }>;
 }) {
   const { error } = await searchParams;
+  const admin = await adminPageContext("/dashboard/settings");
   const supabase = await createClient();
 
   let user: { id: string } | null = null;
@@ -34,15 +43,7 @@ export default async function SettingsPage({
     user = data.user;
   } catch {}
 
-  let member: {
-    role: string;
-    organization: {
-      id: string;
-      name: string;
-      slug: string;
-      created_at: string;
-    };
-  } | null = null;
+  let member: MemberWithOrganization | null = null;
 
   if (user) {
     try {
@@ -50,17 +51,16 @@ export default async function SettingsPage({
         .from("organization_members")
         .select("role, organization:organizations(id, name, slug, created_at)")
         .eq("user_id", user.id)
+        .eq("organization_id", admin.organizationId)
         .single();
-      member = memberData as any;
+      member = memberData as unknown as MemberWithOrganization | null;
     } catch {}
   }
 
-  const org = member?.organization || {
-    id: "00000000-0000-0000-0000-000000000001",
-    name: "Corporate Systems",
-    slug: "corporate-systems",
-    created_at: new Date().toISOString(),
-  };
+  const org = member?.organization;
+  if (!org) {
+    redirect("/auth/sign-in?error=no_organization");
+  }
 
   const { data: settingsData } = await supabase
     .from("organization_settings")
@@ -76,6 +76,19 @@ export default async function SettingsPage({
     operators_can_submit: boolean;
     audit_retention_days: number;
     output_retention_days: number;
+    offline_after_seconds?: number;
+    metrics_interval_seconds?: number;
+    inventory_interval_seconds?: number;
+    software_scan_interval_seconds?: number;
+    event_scan_interval_seconds?: number;
+    metrics_retention_days?: number;
+    monitor_results_retention_days?: number;
+    event_retention_days?: number;
+    deployment_concurrency_limit?: number;
+    service_recovery_cooldown_seconds?: number;
+    allow_custom_powershell_monitors?: boolean;
+    allow_security_event_collection?: boolean;
+    allow_service_recovery?: boolean;
   } | null;
 
   const { data: membersData } = await supabase
@@ -109,8 +122,8 @@ export default async function SettingsPage({
     metadata: unknown;
   }>;
 
-  const isElevated = !member || member?.role === "owner" || member?.role === "administrator";
-  const currentRole = member?.role || "owner";
+  const isElevated = member?.role === "owner" || member?.role === "administrator";
+  const currentRole = member?.role || "auditor";
 
   return (
     <PageTransition>
@@ -207,57 +220,57 @@ export default async function SettingsPage({
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: 14 }}>
               <div>
                 <label className="label" htmlFor="offline-after">Offline after (seconds)</label>
-                <input id="offline-after" name="offline_after_seconds" type="number" min={60} max={86400} className="input" defaultValue={(settings as any)?.offline_after_seconds ?? 300} />
+                <input id="offline-after" name="offline_after_seconds" type="number" min={60} max={86400} className="input" defaultValue={settings?.offline_after_seconds ?? 300} />
               </div>
               <div>
                 <label className="label" htmlFor="metrics-interval">Metric interval (seconds)</label>
-                <input id="metrics-interval" name="metrics_interval_seconds" type="number" min={10} max={3600} className="input" defaultValue={(settings as any)?.metrics_interval_seconds ?? 60} />
+                <input id="metrics-interval" name="metrics_interval_seconds" type="number" min={10} max={3600} className="input" defaultValue={settings?.metrics_interval_seconds ?? 60} />
               </div>
               <div>
                 <label className="label" htmlFor="inventory-interval">Inventory interval (seconds)</label>
-                <input id="inventory-interval" name="inventory_interval_seconds" type="number" min={300} max={604800} className="input" defaultValue={(settings as any)?.inventory_interval_seconds ?? 21600} />
+                <input id="inventory-interval" name="inventory_interval_seconds" type="number" min={300} max={604800} className="input" defaultValue={settings?.inventory_interval_seconds ?? 21600} />
               </div>
               <div>
                 <label className="label" htmlFor="software-interval">Software scan interval (seconds)</label>
-                <input id="software-interval" name="software_scan_interval_seconds" type="number" min={300} max={604800} className="input" defaultValue={(settings as any)?.software_scan_interval_seconds ?? 21600} />
+                <input id="software-interval" name="software_scan_interval_seconds" type="number" min={300} max={604800} className="input" defaultValue={settings?.software_scan_interval_seconds ?? 21600} />
               </div>
               <div>
                 <label className="label" htmlFor="event-interval">Event scan interval (seconds)</label>
-                <input id="event-interval" name="event_scan_interval_seconds" type="number" min={60} max={86400} className="input" defaultValue={(settings as any)?.event_scan_interval_seconds ?? 300} />
+                <input id="event-interval" name="event_scan_interval_seconds" type="number" min={60} max={86400} className="input" defaultValue={settings?.event_scan_interval_seconds ?? 300} />
               </div>
               <div>
                 <label className="label" htmlFor="metrics-retention">Metric retention (days)</label>
-                <input id="metrics-retention" name="metrics_retention_days" type="number" min={1} max={3650} className="input" defaultValue={(settings as any)?.metrics_retention_days ?? 30} />
+                <input id="metrics-retention" name="metrics_retention_days" type="number" min={1} max={3650} className="input" defaultValue={settings?.metrics_retention_days ?? 30} />
               </div>
               <div>
                 <label className="label" htmlFor="result-retention">Monitor result retention (days)</label>
-                <input id="result-retention" name="monitor_results_retention_days" type="number" min={1} max={3650} className="input" defaultValue={(settings as any)?.monitor_results_retention_days ?? 30} />
+                <input id="result-retention" name="monitor_results_retention_days" type="number" min={1} max={3650} className="input" defaultValue={settings?.monitor_results_retention_days ?? 30} />
               </div>
               <div>
                 <label className="label" htmlFor="event-retention">Event retention (days)</label>
-                <input id="event-retention" name="event_retention_days" type="number" min={1} max={3650} className="input" defaultValue={(settings as any)?.event_retention_days ?? 30} />
+                <input id="event-retention" name="event_retention_days" type="number" min={1} max={3650} className="input" defaultValue={settings?.event_retention_days ?? 30} />
               </div>
               <div>
                 <label className="label" htmlFor="deploy-concurrency">Deployment concurrency</label>
-                <input id="deploy-concurrency" name="deployment_concurrency_limit" type="number" min={1} max={100} className="input" defaultValue={(settings as any)?.deployment_concurrency_limit ?? 5} />
+                <input id="deploy-concurrency" name="deployment_concurrency_limit" type="number" min={1} max={100} className="input" defaultValue={settings?.deployment_concurrency_limit ?? 5} />
               </div>
               <div>
                 <label className="label" htmlFor="recovery-cooldown">Recovery cooldown (seconds)</label>
-                <input id="recovery-cooldown" name="service_recovery_cooldown_seconds" type="number" min={60} max={86400} className="input" defaultValue={(settings as any)?.service_recovery_cooldown_seconds ?? 600} />
+                <input id="recovery-cooldown" name="service_recovery_cooldown_seconds" type="number" min={60} max={86400} className="input" defaultValue={settings?.service_recovery_cooldown_seconds ?? 600} />
               </div>
             </div>
 
             <div style={{ display: "flex", flexDirection: "column", gap: 10, background: "var(--bg-overlay)", border: "1px solid var(--border-subtle)", borderRadius: "var(--radius-md)", padding: 14 }}>
               <label style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 12.5 }}>
-                <input type="checkbox" name="allow_custom_powershell_monitors" defaultChecked={Boolean((settings as any)?.allow_custom_powershell_monitors)} />
+                <input type="checkbox" name="allow_custom_powershell_monitors" defaultChecked={Boolean(settings?.allow_custom_powershell_monitors)} />
                 Allow administrators to run custom PowerShell monitors on endpoints
               </label>
               <label style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 12.5 }}>
-                <input type="checkbox" name="allow_security_event_collection" defaultChecked={Boolean((settings as any)?.allow_security_event_collection)} />
+                <input type="checkbox" name="allow_security_event_collection" defaultChecked={Boolean(settings?.allow_security_event_collection)} />
                 Allow filtered Windows Security event collection (agent-local opt-in is also required)
               </label>
               <label style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 12.5 }}>
-                <input type="checkbox" name="allow_service_recovery" defaultChecked={Boolean((settings as any)?.allow_service_recovery)} />
+                <input type="checkbox" name="allow_service_recovery" defaultChecked={Boolean(settings?.allow_service_recovery)} />
                 Allow bounded automated service recovery (max 5 actions per service per 24h)
               </label>
             </div>

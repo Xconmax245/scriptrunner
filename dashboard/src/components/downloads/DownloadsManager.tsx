@@ -7,14 +7,10 @@ import {
   Copy,
   Check,
   ShieldCheck,
-  AlertTriangle,
   RotateCcw,
   Plus,
-  Terminal,
   Laptop,
   CheckCircle2,
-  XCircle,
-  Clock,
   Info,
 } from "lucide-react";
 
@@ -49,7 +45,6 @@ export function DownloadsManager({
 }: Props) {
   const [keys, setKeys] = useState<EnrollmentKeyItem[]>(initialKeys);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [isCreatingKey, setIsCreatingKey] = useState(false);
   const [keyName, setKeyName] = useState("");
   const [expiryHours, setExpiryHours] = useState<number>(720); // 30 days
   const [maxEnrollments, setMaxEnrollments] = useState<number>(25);
@@ -106,8 +101,8 @@ export function DownloadsManager({
         ]);
         setKeyName("");
       }
-    } catch (err: any) {
-      setErrorMsg(err.message || "Failed to create key.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to create key.");
     } finally {
       setIsSubmitting(false);
     }

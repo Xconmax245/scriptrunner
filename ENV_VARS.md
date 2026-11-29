@@ -18,9 +18,13 @@ This document outlines the environment variables used by the ScriptRunner SaaS D
 
 | Variable | Required | Description | Default |
 |---|---|---|---|
-| `ALLOW_DEV_AUTH_BYPASS` | No | Allows mock authentication in local dev environments. **Must be false in production.** | `false` |
-| `NEXT_PUBLIC_ADMIN_USER_ID` | No | Default mock user ID when dev bypass is active | — |
+| `ALLOW_DEV_AUTH_BYPASS` | No | Allows mock authentication in local dev environments; ignored when `NODE_ENV=production`. **Must be false in production.** | `false` |
+| `DEV_AUTH_USER_ID` | No | Dev-only identity used when `ALLOW_DEV_AUTH_BYPASS=true`. Must correspond to a seeded user with a real `organization_members` row; there is no hardcoded fallback. | — |
+| `ALLOW_DEV_ENROLLMENT_BYPASS` | No | Dev-only enrollment fallback; ignored when `NODE_ENV=production`. Requires `DEV_ORGANIZATION_ID`. Enrollment otherwise fails closed. | `false` |
+| `DEV_ORGANIZATION_ID` | No | Organization used by the dev enrollment bypass. | — |
 | `DEVICE_JWT_SECRET` | Yes | Shared secret for signing device JWTs issued to enrolled agents | (Dev fallback secret) |
+
+> `NEXT_PUBLIC_DEFAULT_ORG_ID` is no longer supported. Organization context is always derived from verified membership (for users) or the device record (for API routes).
 
 ---
 

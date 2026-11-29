@@ -71,7 +71,7 @@ export default async function AlertsPage({
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {(alerts ?? []).map((alert: any) => {
+            {(alerts ?? []).map((alert) => {
               const device = Array.isArray(alert.devices) ? alert.devices[0] : alert.devices;
               const monitor = Array.isArray(alert.monitors) ? alert.monitors[0] : alert.monitors;
               return (

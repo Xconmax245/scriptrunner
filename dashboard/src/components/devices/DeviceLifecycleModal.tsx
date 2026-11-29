@@ -12,9 +12,6 @@ import {
   Loader2,
   Copy,
   Check,
-  Radio,
-  FileText,
-  RotateCcw,
 } from "lucide-react";
 import type { EnrollmentStatus } from "@/types/database";
 
@@ -66,7 +63,6 @@ export function DeviceLifecycleModal({
   const [copiedId, setCopiedId] = useState(false);
 
   const isRevoke = action === "revoke";
-  const isSuspend = action === "suspend";
 
   const handleCopyId = () => {
     navigator.clipboard.writeText(deviceId);

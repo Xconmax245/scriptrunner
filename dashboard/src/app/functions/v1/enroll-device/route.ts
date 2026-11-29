@@ -58,14 +58,32 @@ export async function POST(req: NextRequest) {
     });
 
     if (error) {
-      // In dev fallback mode: auto-enroll device directly if key table is missing or dev key
-      const devOrgId = process.env.NEXT_PUBLIC_DEFAULT_ORG_ID || "00000000-0000-0000-0000-000000000001";
-      const { data: upsertData, error: upsertErr } = await supabase
+      console.error("enroll_device_with_key failed:", error.message);
+
+      // Enrollment fails closed. The only exception is an explicitly enabled,
+      // non-production development bypass that also requires a configured
+      // organization id. A missing/unknown key never enrolls a production
+      // device and never falls back to a default organization.
+      const devOrgId = process.env.DEV_ORGANIZATION_ID;
+      const devOrgIdValid =
+        !!devOrgId &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(devOrgId);
+      const allowDevBypass =
+        process.env.ALLOW_DEV_ENROLLMENT_BYPASS === "true" &&
+        process.env.NODE_ENV !== "production" &&
+        devOrgIdValid;
+
+      if (!allowDevBypass) {
+        return json({ error: "Enrollment failed" }, 500);
+      }
+
+      const targetOrgId = devOrgId as string;
+      const { error: upsertErr } = await supabase
         .from("devices")
         .upsert(
           {
             id: device_id,
-            organization_id: devOrgId,
+            organization_id: targetOrgId,
             display_name: hostname,
             hostname,
             operating_system,
@@ -87,7 +105,7 @@ export async function POST(req: NextRequest) {
       return json(
         {
           device_id,
-          organization_id: devOrgId,
+          organization_id: targetOrgId,
           enrollment_status: "enrolled",
           api_key: apiKey,
           api_key_prefix: apiKeyPrefix,

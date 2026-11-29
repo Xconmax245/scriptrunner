@@ -1,6 +1,20 @@
 import { createServiceClient } from "@/lib/supabase/server";
 import { formatRelative, severityBadge, stateBadge } from "@/lib/rmm/page-auth";
-import { getRmmData } from "@/lib/rmm/rmmStore";
+import { getRmmData, type DeviceRmmData } from "@/lib/rmm/rmmStore";
+
+interface HealthFactor {
+  key: string;
+  label: string;
+  status: string;
+  detail: string;
+}
+
+interface HealthData {
+  score?: number | null;
+  confidence?: number;
+  status?: string;
+  factors?: HealthFactor[];
+}
 
 function safe<T>(p: PromiseLike<T>): Promise<T | { data: null }> {
   return Promise.resolve(p).catch(() => ({ data: null }));
@@ -64,7 +78,6 @@ function MetricCard({
 
 export async function DeviceRmmPanels({
   deviceId,
-  organizationId,
 }: {
   deviceId: string;
   organizationId: string;
@@ -160,7 +173,7 @@ export async function DeviceRmmPanels({
   ]);
 
   const localRmm = await getRmmData(deviceId);
-  const meta = (deviceRow?.metadata as any) || {};
+  const meta = (deviceRow?.metadata ?? {}) as Partial<DeviceRmmData>;
 
   // Resolve inventory: table -> local store -> metadata
   const resolvedInventory = inventory || localRmm?.inventory || meta.inventory || null;
@@ -169,7 +182,7 @@ export async function DeviceRmmPanels({
   const network = resolvedInventory?.network ?? {};
 
   // Resolve metrics: table -> local store -> metadata
-  const resolvedMetrics: Array<{ metric: string; value: number; dimensions?: any; collected_at: string }> =
+  const resolvedMetrics: NonNullable<DeviceRmmData["metrics"]> =
     metrics && metrics.length > 0
       ? metrics
       : localRmm?.metrics && localRmm.metrics.length > 0
@@ -202,7 +215,7 @@ export async function DeviceRmmPanels({
     deviceRow?.last_seen_at &&
     Date.now() - new Date(deviceRow.last_seen_at).getTime() < 3 * 60 * 1000;
 
-  let healthData = health as any;
+  let healthData = health as HealthData | null;
   if (!healthData || healthData.score == null) {
     if (isOnline || resolvedMetrics.length > 0 || resolvedInventory) {
       const latestCpuSample = resolvedMetrics.filter((m) => m.metric === "cpu.percent").slice(-1)[0];
@@ -248,10 +261,13 @@ export async function DeviceRmmPanels({
     }
   }
 
-  const seriesFor = (metric: string, predicate?: (dimensions: any) => boolean) =>
+  const seriesFor = (
+    metric: string,
+    predicate?: (dimensions: Record<string, unknown>) => boolean
+  ) =>
     (resolvedMetrics ?? [])
-      .filter((row: any) => row.metric === metric && (!predicate || predicate(row.dimensions ?? {})))
-      .map((row: any) => ({ value: Number(row.value), at: row.collected_at }));
+      .filter((row) => row.metric === metric && (!predicate || predicate(row.dimensions ?? {})))
+      .map((row) => ({ value: Number(row.value), at: row.collected_at }));
 
   const cpuSeries = seriesFor("cpu.percent");
   const memorySeries = seriesFor("memory.percent");
@@ -283,7 +299,7 @@ export async function DeviceRmmPanels({
         </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10, marginTop: 14 }}>
-          {(healthData?.factors ?? []).map((factor: any) => (
+          {(healthData?.factors ?? []).map((factor) => (
             <div key={factor.key} style={{ padding: "9px 11px", border: "1px solid var(--border-subtle)", borderRadius: "var(--radius-sm)", background: "var(--bg-overlay)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <span style={{ fontSize: 11.5, fontWeight: 600 }}>{factor.label}</span>
@@ -372,7 +388,13 @@ export async function DeviceRmmPanels({
             <table>
               <thead><tr><th>Volume</th><th>File system</th><th>Used</th><th>Free</th><th>Utilisation</th></tr></thead>
               <tbody>
-                {os.disks.map((disk: any) => (
+                {os.disks.map((disk: {
+                  name?: string;
+                  file_system?: string | null;
+                  total_bytes?: number | string | null;
+                  free_bytes?: number | string | null;
+                  used_percent?: number | string | null;
+                }) => (
                   <tr key={disk.name}>
                     <td style={{ fontFamily: "monospace", fontSize: 12 }}>{disk.name}</td>
                     <td style={{ fontSize: 12 }}>{disk.file_system ?? "—"}</td>
@@ -390,7 +412,12 @@ export async function DeviceRmmPanels({
           <div style={{ marginTop: 14 }}>
             <p className="label">Physical drives</p>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-              {hardware.storage.map((disk: any, index: number) => (
+              {hardware.storage.map((disk: {
+                model?: string;
+                media_type?: string;
+                health?: string;
+                health_detail?: string | null;
+              }, index: number) => (
                 <span key={index} className="badge badge-default" title={disk.health_detail ?? ""}>
                   {disk.model ?? "Drive"} · {disk.media_type ?? "?"} · {disk.health ?? "unavailable"}
                 </span>
@@ -403,7 +430,12 @@ export async function DeviceRmmPanels({
           <div style={{ marginTop: 14 }}>
             <p className="label">Network interfaces</p>
             <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-              {network.interfaces.map((nic: any, index: number) => (
+              {network.interfaces.map((nic: {
+                name?: string;
+                status?: string;
+                ipv4?: string[];
+                gateways?: string[];
+              }, index: number) => (
                 <p key={index} style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
                   <strong>{nic.name}</strong> · {nic.status} · {nic.ipv4?.join(", ") || "no IPv4"} · gw {nic.gateways?.join(", ") || "—"}
                 </p>
@@ -427,7 +459,7 @@ export async function DeviceRmmPanels({
             <p style={{ fontSize: 12, color: "var(--text-tertiary)" }}>No monitor results for this device.</p>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-              {(monitorStates ?? []).map((state: any) => {
+              {(monitorStates ?? []).map((state) => {
                 const monitor = Array.isArray(state.monitors) ? state.monitors[0] : state.monitors;
                 return (
                   <div key={state.monitor_id} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
@@ -452,7 +484,7 @@ export async function DeviceRmmPanels({
             <p style={{ fontSize: 12, color: "var(--text-tertiary)" }}>No alerts recorded.</p>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-              {(alerts ?? []).slice(0, 8).map((alert: any) => (
+              {(alerts ?? []).slice(0, 8).map((alert) => (
                 <div key={alert.id} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
                   <div style={{ minWidth: 0 }}>
                     <p style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{alert.summary}</p>
@@ -483,7 +515,7 @@ export async function DeviceRmmPanels({
             <table>
               <thead><tr><th>Name</th><th>Publisher</th><th>Version</th><th>Arch</th><th>Installed</th></tr></thead>
               <tbody>
-                {(resolvedSoftware ?? []).map((app: any, idx: number) => (
+                {(resolvedSoftware ?? []).map((app, idx) => (
                   <tr key={app.id || app.product_key || idx}>
                     <td style={{ fontSize: 12 }}>{app.name}</td>
                     <td style={{ fontSize: 11.5, color: "var(--text-tertiary)" }}>{app.publisher ?? "—"}</td>
@@ -508,7 +540,7 @@ export async function DeviceRmmPanels({
             <table>
               <thead><tr><th>Job</th><th>Operation</th><th>State</th><th>Progress</th><th>Created</th></tr></thead>
               <tbody>
-                {(deployments ?? []).map((job: any) => (
+                {(deployments ?? []).map((job) => (
                   <tr key={job.id}>
                     <td><a href={`/dashboard/deployments/${job.id}`} style={{ fontFamily: "monospace", fontSize: 11.5 }}>{job.id.slice(0, 8)}…</a></td>
                     <td style={{ fontSize: 12 }}>{job.operation}</td>
@@ -531,7 +563,7 @@ export async function DeviceRmmPanels({
             <p style={{ fontSize: 12, color: "var(--text-tertiary)" }}>No events collected. Only warning/error events are ingested by default.</p>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 240, overflowY: "auto" }}>
-              {(resolvedEvents ?? []).map((event: any, idx: number) => (
+              {(resolvedEvents ?? []).map((event, idx) => (
                 <div key={event.id || event.dedupe_key || idx} style={{ fontSize: 11.5 }}>
                   <span className="badge badge-default" style={{ marginRight: 6 }}>{event.level ?? "?"}</span>
                   <strong>{event.log_name}</strong> {event.event_id ?? ""} · {formatRelative(event.recorded_at)}
@@ -548,7 +580,7 @@ export async function DeviceRmmPanels({
             <p style={{ fontSize: 12, color: "var(--text-tertiary)" }}>No agent health events recorded.</p>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 240, overflowY: "auto" }}>
-              {(agentEvents ?? []).map((event: any) => (
+              {(agentEvents ?? []).map((event) => (
                 <div key={event.id} style={{ fontSize: 11.5 }}>
                   <strong>{event.event_type}</strong> · {formatRelative(event.recorded_at)}
                   <p style={{ color: "var(--text-tertiary)" }}>{event.detail}</p>

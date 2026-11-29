@@ -12,6 +12,7 @@
  * authenticated user to access the platform-owner organization.
  */
 import { NextResponse } from "next/server";
+import type { User } from "@supabase/supabase-js";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
 
 export type AdminRole = "owner" | "administrator";
@@ -47,11 +48,17 @@ export async function getAuthenticatedUser() {
     // Ignore Supabase transport error — treat as unauthenticated
   }
 
-  // Development bypass — only active when explicitly set in environment.
-  // This cannot be used to access organizations the user is not a member of
-  // because requireAdmin() still checks the database for membership.
-  if (process.env.ALLOW_DEV_AUTH_BYPASS === "true") {
-    const devUserId = process.env.NEXT_PUBLIC_ADMIN_USER_ID || "fc09f0ab-04a7-4b2f-a323-3630736a176a";
+  // Development bypass — only active when explicitly set in environment, in a
+  // non-production build, AND a developer identity is configured. There is no
+  // hardcoded fallback identity: without DEV_AUTH_USER_ID this is a no-op.
+  // requireAdmin()/requireOperator() still check the database for membership,
+  // so this cannot grant access to an organization the user does not belong to.
+  if (
+    process.env.ALLOW_DEV_AUTH_BYPASS === "true" &&
+    process.env.NODE_ENV !== "production" &&
+    process.env.DEV_AUTH_USER_ID
+  ) {
+    const devUserId = process.env.DEV_AUTH_USER_ID;
     return {
       id: devUserId,
       email: "admin@scriptrunner.internal",
@@ -59,7 +66,7 @@ export async function getAuthenticatedUser() {
       user_metadata: {},
       aud: "authenticated",
       created_at: new Date().toISOString(),
-    } as any;
+    } as unknown as User;
   }
 
   return null;
