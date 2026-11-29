@@ -24,7 +24,14 @@ export type DeploymentState =
   | "expired";
 
 export interface DetectionRule {
-  type: "msi_product_code" | "registry_value" | "file_exists" | "file_version" | "service_exists" | "process_running";
+  type:
+    | "msi_product_code"
+    | "registry_value"
+    | "file_exists"
+    | "file_version"
+    | "service_exists"
+    | "process_running"
+    | "installer_exit_code";
   value?: string;
   path?: string;
   name?: string;
@@ -199,7 +206,10 @@ export async function storePackageFile(
 
   let detectedName: string | undefined;
   let detectedVersion: string | undefined;
-  let autoDetectionRule: DetectionRule = { type: "file_exists", path: "" };
+  // MSI packages are verified by ProductCode when it can be read. Generic EXE
+  // packages have no reliable product identifier, so a zero installer exit code
+  // is the verification signal instead of a fabricated registry path.
+  let autoDetectionRule: DetectionRule = { type: "installer_exit_code" };
 
   // Write temporary file for Windows metadata extraction if possible
   const tmpFile = path.join(os.tmpdir(), `sr_pkg_${Date.now()}_${path.basename(originalFilename)}`);
@@ -236,11 +246,6 @@ export async function storePackageFile(
   }
 
   const finalDetectionRule = options.detectionRule || autoDetectionRule;
-  if (!finalDetectionRule.value && !finalDetectionRule.path) {
-    finalDetectionRule.type = "registry_value";
-    finalDetectionRule.path = `HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${finalName}`;
-    finalDetectionRule.name = "DisplayName";
-  }
 
   const supabase = createServiceClient();
   const orgId = options.organizationId || "00000000-0000-0000-0000-000000000001";
@@ -344,7 +349,7 @@ export async function createDeployments(
     requiresReboot: boolean;
     timeoutSeconds?: number;
   },
-  targets: Array<{ deviceId: string; hostname?: string }>,
+  targets: Array<{ deviceId: string; hostname?: string; isOnline?: boolean }>,
   organizationId: string,
   requestedBy?: string
 ): Promise<DeploymentJobRecord[]> {
@@ -356,7 +361,8 @@ export async function createDeployments(
     device_id: target.deviceId,
     package_version_id: versionId,
     operation: "install" as const,
-    state: "queued" as const,
+    // Offline endpoints keep the job until their agent reconnects and claims it.
+    state: (target.isOnline === false ? "waiting_for_device" : "queued") as "waiting_for_device" | "queued",
     progress: 0,
     attempts: 0,
     max_attempts: 2,

@@ -29,9 +29,9 @@ export async function POST(req: NextRequest) {
     }
 
     const ext = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
-    if (![".msi", ".exe", ".msix", ".zip"].includes(ext)) {
+    if (![".msi", ".exe"].includes(ext)) {
       return NextResponse.json(
-        { error: "Unsupported installer format. Only .msi and .exe (or .msix, .zip) are supported." },
+        { error: "Only Windows Installer (.msi) and executable (.exe) packages can be deployed." },
         { status: 400 }
       );
     }
@@ -59,21 +59,28 @@ export async function POST(req: NextRequest) {
 
     const allDevices = devices || [];
 
-    if (deviceIds.includes("all_online") || deviceIds.length === 0) {
-      const now = Date.now();
-      const online = allDevices.filter(
-        (d) => d.last_seen_at && now - new Date(d.last_seen_at).getTime() < 3 * 60 * 1000
-      );
-      if (online.length > 0) {
-        deviceIds = online.map((d) => d.id);
-      } else if (allDevices.length > 0) {
-        deviceIds = [allDevices[0].id];
+    const now = Date.now();
+    const isOnline = (lastSeen: string | null) =>
+      !!lastSeen && now - new Date(lastSeen).getTime() < 3 * 60 * 1000;
+
+    if (deviceIds.includes("all_online")) {
+      deviceIds = allDevices.filter((d) => isOnline(d.last_seen_at)).map((d) => d.id);
+      if (deviceIds.length === 0) {
+        return NextResponse.json(
+          { error: "No devices are online right now. Select specific devices to queue the install for later." },
+          { status: 400 }
+        );
       }
     }
 
+    // Never silently pick a device the administrator did not select.
+    if (deviceIds.length === 0) {
+      return NextResponse.json({ error: "Select at least one target device." }, { status: 400 });
+    }
+
     // Security check: ensure every targeted device belongs to this organization
-    const orgDeviceIds = new Set(allDevices.map((d) => d.id));
-    const validDeviceIds = deviceIds.filter((id) => orgDeviceIds.has(id));
+    const orgDevices = new Map(allDevices.map((d) => [d.id, d]));
+    const validDeviceIds = deviceIds.filter((id) => orgDevices.has(id));
 
     if (validDeviceIds.length === 0) {
       return NextResponse.json(
@@ -104,12 +111,16 @@ export async function POST(req: NextRequest) {
       adminUserId,
     });
 
-    // 2. Resolve target device hostnames
-    const targetMap = new Map(allDevices.map((d) => [d.id, d.hostname || d.display_name || "Windows Host"]));
-    const targets = validDeviceIds.map((id) => ({
-      deviceId: id,
-      hostname: targetMap.get(id) || "Windows Host",
-    }));
+    // 2. Resolve target device hostnames and liveness
+    const targets = validDeviceIds.map((id) => {
+      const device = orgDevices.get(id)!;
+      return {
+        deviceId: id,
+        hostname: device.hostname || device.display_name || "Windows Host",
+        isOnline: isOnline(device.last_seen_at),
+      };
+    });
+    const offlineTargets = targets.filter((t) => !t.isOnline).length;
 
     // 3. Create deployment jobs in database
     const createdJobs = await createDeployments(storedPkg, targets, organizationId, adminUserId);
@@ -138,7 +149,11 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      message: `Deployment initiated for ${storedPkg.packageName} (${storedPkg.version}) to ${createdJobs.length} device(s).`,
+      message:
+        `Deployment queued for ${storedPkg.packageName} (${storedPkg.version}) on ${createdJobs.length} device(s).` +
+        (offlineTargets > 0
+          ? ` ${offlineTargets} offline device(s) will install automatically when their agent reconnects.`
+          : ""),
       package: storedPkg,
       jobs: createdJobs,
     });

@@ -521,6 +521,15 @@ public sealed class SoftwareDeploymentExecutor
 
         switch (type)
         {
+            case "installer_exit_code":
+            {
+                // Generic EXE packages have no reliable product identifier. The
+                // executor has already required a zero (or reboot-required) exit
+                // code before reaching this point.
+                detected = true;
+                detail = "Installer completed successfully; verified by exit code";
+                break;
+            }
             case "msi_product_code":
             {
                 var code = rules.TryGetProperty("value", out var v) ? v.GetString() : null;
