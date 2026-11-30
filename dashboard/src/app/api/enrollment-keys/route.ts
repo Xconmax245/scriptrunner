@@ -139,11 +139,14 @@ export async function POST(req: NextRequest) {
         // Shown once. Never stored in plaintext and never logged.
         enrollment_key: key,
         supabase_url: appUrl,
+        // install-service.ps1 has no -EnrollmentKey parameter (the key would end
+        // up in the process command line), so it must be delivered through the
+        // downloaded appsettings.json placed next to the script.
         install_command:
           `powershell -ExecutionPolicy Bypass -File .\\install-service.ps1 ` +
-          `-SupabaseUrl "${appUrl}" -EnrollmentKey "${key}"`,
+          `-ConfigPath .\\appsettings.json`,
         zero_terminal_note:
-          `Double-click ScriptRunnerAgent.exe to install automatically. No terminal required.`,
+          `Download appsettings.json next to ScriptRunnerAgent.exe and double-click the EXE to install automatically. No terminal required.`,
       },
       { status: 201 }
     );

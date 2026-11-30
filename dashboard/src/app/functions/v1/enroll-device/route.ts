@@ -18,6 +18,37 @@ function json(payload: unknown, status = 200) {
   return NextResponse.json(payload, { status, headers: corsHeaders });
 }
 
+/**
+ * Map every enroll_device_with_key() result code to an actionable response.
+ * The agent copies this body into its enrollment-status.json file, so a device
+ * that cannot register reports why instead of retrying a generic 500 forever.
+ */
+const ENROLLMENT_FAILURES: Record<string, { status: number; error: string }> = {
+  invalid_key: { status: 401, error: "Enrollment key is not valid" },
+  key_revoked: { status: 401, error: "Enrollment key has been revoked" },
+  key_expired: { status: 401, error: "Enrollment key has expired" },
+  key_enrollment_limit_reached: {
+    status: 403,
+    error: "Enrollment key has reached its enrollment limit",
+  },
+  organization_suspended: {
+    status: 403,
+    error: "Organization is suspended; enrollment is disabled",
+  },
+  device_revoked: {
+    status: 409,
+    error: "This installation was revoked by an administrator and cannot re-enroll",
+  },
+  device_limit_reached: {
+    status: 409,
+    error: "Subscription device limit reached; no new devices can enroll",
+  },
+  device_exists: {
+    status: 409,
+    error: "Device id is already registered by another installation; reset the local device identity",
+  },
+};
+
 export async function OPTIONS() {
   return new NextResponse("ok", { headers: corsHeaders });
 }
@@ -118,12 +149,12 @@ export async function POST(req: NextRequest) {
     const row = Array.isArray(data) ? data[0] : data;
     const result = row?.result as string | undefined;
 
-    if (result === "invalid_key" || result === "key_revoked" || result === "key_expired") {
-      return json({ error: "Enrollment key is not valid", code: result }, 401);
-    }
-
     if (result !== "ok" || !row?.device_id) {
-      return json({ error: "Enrollment failed", code: result ?? "unknown" }, 500);
+      const failure = (result && ENROLLMENT_FAILURES[result]) || {
+        status: 500,
+        error: "Enrollment failed",
+      };
+      return json({ error: failure.error, code: result ?? "unknown" }, failure.status);
     }
 
     return json(
