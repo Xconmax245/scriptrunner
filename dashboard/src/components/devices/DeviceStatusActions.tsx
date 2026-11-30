@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, Pause, Play, ShieldOff, Loader2 } from "lucide-react";
+import { CheckCircle2, Pause, Play, RotateCcw, ShieldOff, Loader2 } from "lucide-react";
 import type { EnrollmentStatus } from "@/types/database";
 import { DeviceLifecycleModal } from "./DeviceLifecycleModal";
 
@@ -96,19 +96,25 @@ export function DeviceStatusActions({
             </button>
           )}
 
-          {currentStatus === "suspended" && (
+          {(currentStatus === "suspended" || currentStatus === "revoked") && (
             <button
               onClick={() => void runDirect("resume")}
               className="btn btn-primary btn-sm"
               disabled={busy !== null}
-              title="Restore access for this device"
+              title={
+                currentStatus === "revoked"
+                  ? "Restore this device. Revocation rotated its credential, so the agent re-enrolls with the organization key."
+                  : "Restore access for this device"
+              }
             >
               {busy === "resume" ? (
                 <Loader2 style={{ width: 12, height: 12 }} className="animate-spin" />
+              ) : currentStatus === "revoked" ? (
+                <RotateCcw style={{ width: 12, height: 12 }} />
               ) : (
                 <Play style={{ width: 12, height: 12 }} />
               )}
-              Resume
+              {currentStatus === "revoked" ? "Restore" : "Resume"}
             </button>
           )}
 

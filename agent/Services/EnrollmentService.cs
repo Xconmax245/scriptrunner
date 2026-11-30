@@ -69,10 +69,17 @@ public sealed class EnrollmentService
     public async Task<bool> EnsureAuthorizedAsync(CancellationToken cancellationToken)
     {
         if (_state == AgentAuthorizationState.Authorized) return true;
-        if (_state == AgentAuthorizationState.Revoked) return false;
+        // A revoked device stays blocked until an administrator restores it, but
+        // the check keeps running slowly so a restore takes effect without a
+        // service restart on the endpoint.
+        if (_state == AgentAuthorizationState.Revoked)
+        {
+            if (DateTimeOffset.UtcNow - _lastAttemptAt < TimeSpan.FromMinutes(5)) return false;
+        }
         if (_state == AgentAuthorizationState.Suspended) return false;
 
-        if (DateTimeOffset.UtcNow - _lastAttemptAt < RetryInterval)
+        if (_state != AgentAuthorizationState.Revoked &&
+            DateTimeOffset.UtcNow - _lastAttemptAt < RetryInterval)
         {
             return false;
         }
