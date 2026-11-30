@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState, useCallback, useRef, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 
@@ -19,13 +19,16 @@ export function useRealtimeSync({
   const [isRealtimeConnected, setIsRealtimeConnected] = useState(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date>(new Date());
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isPending, startTransition] = useTransition();
   const onUpdateRef = useRef(onUpdate);
   onUpdateRef.current = onUpdate;
 
   const refreshData = useCallback(async () => {
     setIsRefreshing(true);
     try {
-      router.refresh();
+      startTransition(() => {
+        router.refresh();
+      });
       if (onUpdateRef.current) {
         onUpdateRef.current();
       }
@@ -91,7 +94,7 @@ export function useRealtimeSync({
 
   return {
     isRealtimeConnected,
-    isRefreshing,
+    isRefreshing: isRefreshing || isPending,
     lastRefreshedAt,
     manualRefresh: refreshData,
   };

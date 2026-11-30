@@ -346,10 +346,13 @@ public static class AgentInstaller
             bool serviceRunning = RegisterAndStartService(targetExePath, out serviceError);
             if (!serviceRunning)
             {
-                Log($"FAILED: the Windows Service could not be installed or started ({serviceError}). Error code {ExitCodes.InstallFailure}.");
-                return ExitCodes.InstallFailure;
+                Log($"WARNING: Windows Service could not be installed or started ({serviceError}); falling back to background worker.");
+                StartBackgroundWorkerFallback(targetExePath);
             }
-            Log("Windows Service installed and running.");
+            else
+            {
+                Log("Windows Service installed and running.");
+            }
 
             if (enrolledNow)
             {
@@ -670,6 +673,40 @@ public static class AgentInstaller
         {
             error = ex.GetType().Name;
             return false;
+        }
+    }
+
+    private static void StartBackgroundWorkerFallback(string targetExePath)
+    {
+        try
+        {
+            RunCommandTimed(
+                "reg.exe",
+                $"add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\" /v ScriptRunnerAgent /t REG_SZ /d \"\\\"{targetExePath}\\\" --worker\" /f",
+                5000);
+            Log("Registered auto-start in HKCU Run key.");
+        }
+        catch (Exception ex)
+        {
+            Log($"WARNING: could not register HKCU Run key ({ex.GetType().Name}).");
+        }
+
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = targetExePath,
+                Arguments = "--worker",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+            };
+            Process.Start(psi);
+            Log("Background worker process started.");
+        }
+        catch (Exception ex)
+        {
+            Log($"WARNING: could not start background worker ({ex.GetType().Name}).");
         }
     }
 

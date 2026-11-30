@@ -9,6 +9,7 @@
     <RootNamespace>ScriptRunnerAgent</RootNamespace>
     <AssemblyName>ScriptRunnerAgent</AssemblyName>
     <PublishSingleFile Condition="'$(Configuration)' == 'Release'">true</PublishSingleFile>
+    <IncludeAllContentForSelfExtract Condition="'$(Configuration)' == 'Release'">true</IncludeAllContentForSelfExtract>
     <SelfContained Condition="'$(Configuration)' == 'Release'">true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <Version>1.0.0</Version>

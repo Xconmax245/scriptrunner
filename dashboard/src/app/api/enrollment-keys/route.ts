@@ -14,8 +14,8 @@ import { clientIp, httpErrorResponse, requireAdmin } from "@/lib/auth/authorizat
 const createSchema = z.object({
   organization_id: z.string().uuid(),
   name: z.string().min(1).max(120),
-  expires_in_hours: z.number().int().min(1).max(24 * 365).optional(),
-  max_enrollments: z.number().int().min(1).max(100000).optional(),
+  expires_in_hours: z.number().int().min(1).max(24 * 365).nullable().optional(),
+  max_enrollments: z.number().int().min(1).max(100000).nullable().optional(),
 });
 
 export async function GET(req: NextRequest) {
