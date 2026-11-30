@@ -3,6 +3,7 @@ import { adminPageContext } from "@/lib/rmm/page-auth";
 import { getAllDeployments } from "@/lib/rmm/deploymentStore";
 import { DirectDeploymentForm } from "@/components/software/DirectDeploymentForm";
 import { PageTransition } from "@/components/layout/PageTransition";
+import { AutoRefresh } from "@/components/layout/AutoRefresh";
 import type { Database } from "@/types/database";
 import { Package } from "lucide-react";
 
@@ -87,6 +88,7 @@ export default async function SoftwarePage({
 
   return (
     <PageTransition>
+      <AutoRefresh intervalMs={10000} />
       <div style={{ maxWidth: 980, margin: "0 auto", display: "flex", flexDirection: "column", gap: 18 }}>
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>

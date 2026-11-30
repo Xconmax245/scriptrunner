@@ -4,6 +4,7 @@ import { DevicesTable } from "@/components/devices/DevicesTable";
 import { EnrollmentPolicyPanel } from "@/components/devices/EnrollmentPolicyPanel";
 import { ShieldCheck } from "lucide-react";
 import { PageTransition } from "@/components/layout/PageTransition";
+import { AutoRefresh } from "@/components/layout/AutoRefresh";
 import type { Database } from "@/types/database";
 
 // Device columns added by migration 006_device_lifecycle (not yet reflected in
@@ -62,6 +63,7 @@ export default async function DevicesPage() {
 
   return (
     <PageTransition>
+      <AutoRefresh intervalMs={10000} />
       <div style={{ maxWidth: 1200, margin: "0 auto", display: "flex", flexDirection: "column", gap: 20 }}>
         {/* Header bar */}
         <div

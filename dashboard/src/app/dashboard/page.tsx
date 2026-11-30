@@ -4,6 +4,7 @@ import { OverviewStats } from "@/components/dashboard/OverviewStats";
 import { RecentJobs } from "@/components/dashboard/RecentJobs";
 import { RecentAudit } from "@/components/dashboard/RecentAudit";
 import { PageTransition } from "@/components/layout/PageTransition";
+import { AutoRefresh } from "@/components/layout/AutoRefresh";
 import type { EnrollmentStatus, JobState, ActorType } from "@/types/database";
 
 export const metadata = { title: "Overview" };
@@ -142,6 +143,7 @@ export default async function DashboardPage() {
 
   return (
     <PageTransition>
+      <AutoRefresh intervalMs={10000} />
       <div style={{ maxWidth: 1200, margin: "0 auto", display: "flex", flexDirection: "column", gap: 24 }}>
         <OverviewStats stats={stats} />
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(400px, 1fr))", gap: 20 }}>
