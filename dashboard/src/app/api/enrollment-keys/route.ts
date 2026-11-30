@@ -13,9 +13,13 @@ import { clientIp, httpErrorResponse, requireAdmin } from "@/lib/auth/authorizat
 
 const createSchema = z.object({
   organization_id: z.string().uuid(),
-  name: z.string().min(1).max(120),
-  expires_in_hours: z.number().int().min(1).max(24 * 365).nullable().optional(),
-  max_enrollments: z.number().int().min(1).max(100000).nullable().optional(),
+  name: z.string().min(1).max(120).default("Fleet enrollment key"),
+  expires_in_hours: z
+    .union([z.number().int().min(1).max(24 * 365), z.null()])
+    .optional(),
+  max_enrollments: z
+    .union([z.number().int().min(1).max(100000), z.null()])
+    .optional(),
 });
 
 export async function GET(req: NextRequest) {
@@ -63,7 +67,10 @@ export async function POST(req: NextRequest) {
   try {
     const parsed = createSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success) {
-      return NextResponse.json({ error: "Invalid request" }, { status: 422 });
+      return NextResponse.json(
+        { error: "Invalid request", details: parsed.error.flatten() },
+        { status: 422 }
+      );
     }
 
     const admin = await requireAdmin(parsed.data.organization_id);
