@@ -47,7 +47,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({
         organization_id: admin.organizationId,
         keys: [],
-        auto_authorize_devices: false,
+        auto_authorize_devices: true,
         terminal_inactivity_secs: 900,
         terminal_max_secs: 3600,
       });
@@ -62,7 +62,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       organization_id: admin.organizationId,
       keys: data ?? [],
-      auto_authorize_devices: settings?.auto_authorize_devices ?? false,
+      auto_authorize_devices: settings?.auto_authorize_devices ?? true,
       terminal_inactivity_secs: settings?.terminal_inactivity_secs ?? 900,
       terminal_max_secs: settings?.terminal_max_secs ?? 3600,
     });

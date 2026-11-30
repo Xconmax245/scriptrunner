@@ -35,7 +35,7 @@ export function EnrollmentPolicyPanel({ organizationId }: Props) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [keys, setKeys] = useState<KeyRow[]>([]);
-  const [autoAuthorize, setAutoAuthorize] = useState(false);
+  const [autoAuthorize, setAutoAuthorize] = useState(true);
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [name, setName] = useState("Fleet enrollment key");
   const [expiresHours, setExpiresHours] = useState<number | "">("");
