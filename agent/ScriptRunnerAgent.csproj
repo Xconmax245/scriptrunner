@@ -12,6 +12,9 @@
     <IncludeAllContentForSelfExtract Condition="'$(Configuration)' == 'Release'">true</IncludeAllContentForSelfExtract>
     <SelfContained Condition="'$(Configuration)' == 'Release'">true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <!-- Requires administrator so a double-click can install the service. The
+         manifest must ship with every build, including single-file publish. -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <Version>1.0.0</Version>
     <Company>Corporate Systems</Company>
     <Product>ScriptRunner Authorized Agent</Product>

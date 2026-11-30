@@ -53,6 +53,8 @@ export function DownloadsManager({
   const [installCommand, setInstallCommand] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const handleCopy = (text: string, label: string) => {
     navigator.clipboard.writeText(text);
@@ -128,6 +130,51 @@ export function DownloadsManager({
       console.error("Revoke error:", err);
     } finally {
       setRevokingId(null);
+    }
+  };
+
+  // Downloads the installer bundle through fetch so a JSON error response is
+  // shown in the page instead of being saved as a file with the .zip name.
+  const downloadInstaller = async (key?: string) => {
+    setDownloading(true);
+    setDownloadError(null);
+    try {
+      const res = await fetch(
+        key ? `/api/agent/installer?key=${encodeURIComponent(key)}` : "/api/agent/installer"
+      );
+
+      if (!res.ok) {
+        const payload = await res.json().catch(() => null);
+        setDownloadError(
+          payload?.error ?? `Installer download failed (HTTP ${res.status}).`
+        );
+        return;
+      }
+
+      const contentType = res.headers.get("content-type") ?? "";
+      if (contentType.includes("application/json")) {
+        const payload = await res.json().catch(() => null);
+        setDownloadError(payload?.error ?? "Installer download failed.");
+        return;
+      }
+
+      const blob = await res.blob();
+      const disposition = res.headers.get("content-disposition") ?? "";
+      const filename =
+        /filename="?([^";]+)"?/.exec(disposition)?.[1] ?? "ScriptRunner-Installer.zip";
+
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : "Installer download failed.");
+    } finally {
+      setDownloading(false);
     }
   };
 
@@ -222,9 +269,10 @@ export function DownloadsManager({
             />
           </div>
 
-          <a
-            href="/api/agent/installer"
-            download
+          <button
+            type="button"
+            onClick={() => void downloadInstaller()}
+            disabled={downloading}
             className="btn btn-primary"
             style={{
               display: "flex",
@@ -237,8 +285,13 @@ export function DownloadsManager({
               textDecoration: "none",
             }}
           >
-            <Download style={{ width: 16, height: 16 }} /> Download Installer Package (.ZIP)
-          </a>
+            <Download style={{ width: 16, height: 16 }} />
+            {downloading ? "Preparing installer…" : "Download Installer Package (.ZIP)"}
+          </button>
+
+          {downloadError && (
+            <p style={{ fontSize: 11.5, color: "#f87171", lineHeight: 1.4 }}>{downloadError}</p>
+          )}
         </div>
       </div>
 
@@ -323,14 +376,15 @@ export function DownloadsManager({
               )}
 
               <div style={{ marginTop: 14 }}>
-                <a
-                  href={`/api/agent/installer?key=${encodeURIComponent(createdKeySecret)}`}
-                  download
+                <button
+                  type="button"
+                  onClick={() => void downloadInstaller(createdKeySecret)}
+                  disabled={downloading}
                   className="btn btn-sm btn-primary"
-                  style={{ display: "inline-flex", alignItems: "center", gap: 6, textDecoration: "none" }}
+                  style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
                 >
                   <Download style={{ width: 13, height: 13 }} /> Download ZIP with This Specific Key
-                </a>
+                </button>
                 <button
                   type="button"
                   onClick={() => setCreatedKeySecret(null)}

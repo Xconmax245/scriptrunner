@@ -28,7 +28,11 @@ public static class AgentInstaller
     public const string ServiceName = "ScriptRunnerAgent";
     public const string DefaultVercelUrl = "https://scriptrunner-dasboard.vercel.app";
     public const string DefaultAnonKey = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVoYmFkZm9wZm9sd3dvb3F6emJiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI2ODE1NDYsImV4cCI6MjEwODI1NzU0Nn0.3pEWvB4ulsAPt78COTjmqYFSgXWDP_7vbaR4KBu0MJ4";
-    public const string DefaultEnrollmentKey = "00000000-0000-0000-0000-000000000001";
+    // No default key. Shipping a placeholder here made a double-click install look
+    // successful while every enrollment attempt failed against the backend with
+    // "Enrollment key is not valid", retrying forever and never appearing in the
+    // dashboard. Without a key the agent now says so explicitly.
+    public const string DefaultEnrollmentKey = "";
 
     /// <summary>Windows Installer compatible process exit codes.</summary>
     public static class ExitCodes
@@ -313,6 +317,11 @@ public static class AgentInstaller
                 Log("Existing device credential is present; skipping re-enrollment to avoid duplicate registrations.");
                 WriteStatusFile(statusFile, "Authorized", deviceId, null);
                 enrolledNow = true;
+            }
+            else if (string.IsNullOrWhiteSpace(enrollmentKey))
+            {
+                Log("WARNING: no organization enrollment key is configured, so this device cannot enroll. Generate a key in Dashboard > Devices > Provisioning Setup and put it in appsettings.json next to the installer, then re-run it.");
+                WriteStatusFile(statusFile, "Enrolling", deviceId, "No organization enrollment key configured");
             }
             else
             {
@@ -661,6 +670,14 @@ public static class AgentInstaller
                 string query = RunCommandWithOutput("sc.exe", $"query {ServiceName}", 5000);
                 if (query.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
                 {
+                    // A previous unelevated run may have left the fallback HKCU
+                    // Run entry behind. The service supersedes it, and the Run
+                    // value would otherwise start a second, unelevated agent at
+                    // every logon.
+                    RunCommandTimed(
+                        "reg.exe",
+                        "delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\" /v ScriptRunnerAgent /f",
+                        4000);
                     return true;
                 }
                 Thread.Sleep(800);

@@ -12,6 +12,7 @@ export const dynamic = "force-dynamic";
 const POSSIBLE_EXE_PATHS = [
   path.join(process.cwd(), "..", "ScriptRunnerAgent.exe"),
   path.join(process.cwd(), "..", "agent", "publish", "ScriptRunnerAgent.exe"),
+  path.join(process.cwd(), "..", "agent", "publish", "publish", "ScriptRunnerAgent.exe"),
   path.join(process.cwd(), "..", "agent", "bin", "Release", "net8.0-windows", "win-x64", "ScriptRunnerAgent.exe"),
   path.join(process.cwd(), "..", "agent", "bin", "Release", "net8.0-windows", "ScriptRunnerAgent.exe"),
   path.join(process.cwd(), "public", "ScriptRunnerAgent.exe"),
@@ -123,8 +124,21 @@ export async function GET(req: NextRequest) {
     }
 
     if (!exeBuffer) {
+      // The publish output is not part of a serverless deployment, so the bundle
+      // cannot be assembled there. Redirect to a hosted installer when one is
+      // configured, and otherwise return JSON (never a broken download) that the
+      // dashboard renders as an error.
+      const hostedInstaller = process.env.AGENT_INSTALLER_URL;
+      if (hostedInstaller) {
+        return NextResponse.redirect(hostedInstaller, 302);
+      }
       return NextResponse.json(
-        { error: "Agent binary is not built or available on server." },
+        {
+          error:
+            "Agent binary is not bundled with this deployment. Build it with " +
+            "`dotnet publish agent/ScriptRunnerAgent.csproj -c Release -o agent/publish`, " +
+            "or set AGENT_INSTALLER_URL to a hosted installer ZIP.",
+        },
         { status: 503 }
       );
     }
