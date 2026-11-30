@@ -12,15 +12,21 @@ const schema = z.object({
 
 export async function PATCH(req: NextRequest) {
   try {
-    const parsed = schema.safeParse(await req.json().catch(() => null));
+    const body = await req.json().catch(() => null);
+    const parsed = schema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: "Invalid request" }, { status: 422 });
+      return NextResponse.json(
+        { error: "Invalid request", details: parsed.error.flatten() },
+        { status: 422 }
+      );
     }
 
     const admin = await requireAdmin(parsed.data.organization_id);
     const service = createServiceClient();
 
-    const updates: Record<string, unknown> = {};
+    const updates: Record<string, unknown> = {
+      organization_id: admin.organizationId,
+    };
     if (parsed.data.auto_authorize_devices !== undefined) {
       updates.auto_authorize_devices = parsed.data.auto_authorize_devices;
     }
@@ -31,17 +37,17 @@ export async function PATCH(req: NextRequest) {
       updates.terminal_max_secs = parsed.data.terminal_max_secs;
     }
 
-    if (Object.keys(updates).length === 0) {
-      return NextResponse.json({ error: "Nothing to update" }, { status: 422 });
-    }
-
+    // Use upsert so this works even if the org has no settings row yet.
     const { error } = await service
       .from("organization_settings")
-      .update(updates)
-      .eq("organization_id", admin.organizationId);
+      .upsert(updates, { onConflict: "organization_id" });
 
     if (error) {
-      return NextResponse.json({ error: "Failed to update policy" }, { status: 500 });
+      console.error("Failed to update enrollment policy:", error.message);
+      return NextResponse.json(
+        { error: "Failed to update policy", detail: error.message },
+        { status: 500 }
+      );
     }
 
     await service.from("audit_events").insert({
