@@ -3,6 +3,7 @@ import fs from "fs/promises";
 import fsSync from "fs";
 import path from "path";
 import crypto from "crypto";
+import { gunzipSync } from "zlib";
 import { createServiceClient } from "@/lib/supabase/server";
 import { requireAdmin, httpErrorResponse } from "@/lib/auth/authorization";
 import { createZipArchive } from "@/lib/installer/zipBuilder";
@@ -22,6 +23,46 @@ const POSSIBLE_PS1_PATHS = [
   path.join(process.cwd(), "..", "agent", "publish", "install-service.ps1"),
   path.join(process.cwd(), "..", "agent", "Installer", "install-service.ps1"),
 ];
+
+const PACKAGE_BUCKET = process.env.PACKAGE_BUCKET || "packages";
+// The self-contained single-file agent is ~71 MB and this project rejects
+// uploads above ~50 MB, so the stored copy is gzipped (~30 MB). Serverless
+// deployments have no agent/publish directory, which is why the bundle is
+// assembled from Storage rather than from disk.
+const STORED_EXE_GZ = "installers/ScriptRunnerAgent.exe.gz";
+const STORED_EXE = "installers/ScriptRunnerAgent.exe";
+const STORED_PS1 = "installers/install-service.ps1";
+
+async function loadStoredExe(
+  service: ReturnType<typeof createServiceClient>
+): Promise<Buffer | null> {
+  // Older deployments stored the ~71 MB binary gzipped to stay under the
+  // project's upload limit. The compressed single-file build fits directly.
+  try {
+    const { data, error } = await service.storage.from(PACKAGE_BUCKET).download(STORED_EXE_GZ);
+    if (!error && data) return gunzipSync(Buffer.from(await data.arrayBuffer()));
+  } catch {}
+
+  try {
+    const { data, error } = await service.storage.from(PACKAGE_BUCKET).download(STORED_EXE);
+    if (!error && data) return Buffer.from(await data.arrayBuffer());
+  } catch (err) {
+    console.error("Stored agent binary could not be loaded:", err);
+  }
+  return null;
+}
+
+async function loadStoredPs1(
+  service: ReturnType<typeof createServiceClient>
+): Promise<Buffer | null> {
+  try {
+    const { data, error } = await service.storage.from(PACKAGE_BUCKET).download(STORED_PS1);
+    if (error || !data) return null;
+    return Buffer.from(await data.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -123,11 +164,16 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    // Serverless deployments do not ship the publish output; fall back to the
+    // copy stored in Supabase Storage.
     if (!exeBuffer) {
-      // The publish output is not part of a serverless deployment, so the bundle
-      // cannot be assembled there. Redirect to a hosted installer when one is
-      // configured, and otherwise return JSON (never a broken download) that the
-      // dashboard renders as an error.
+      exeBuffer = await loadStoredExe(service);
+    }
+
+    if (!exeBuffer) {
+      // Redirect to a hosted installer when one is configured, and otherwise
+      // return JSON (never a broken download) that the dashboard renders as an
+      // error.
       const hostedInstaller = process.env.AGENT_INSTALLER_URL;
       if (hostedInstaller) {
         return NextResponse.redirect(hostedInstaller, 302);
@@ -152,6 +198,9 @@ export async function GET(req: NextRequest) {
           break;
         } catch {}
       }
+    }
+    if (!ps1Buffer) {
+      ps1Buffer = await loadStoredPs1(service);
     }
 
     // 4. Create README.txt
@@ -197,6 +246,30 @@ SECURITY NOTE:
     const safeOrgSlug = (org?.slug || org?.name || "scriptrunner").replace(/[^a-zA-Z0-9_-]/g, "_");
     const filename = `ScriptRunner-Installer-${safeOrgSlug}.zip`;
 
+    // The bundle is ~36 MB. Serverless functions cap the response body at a few
+    // megabytes, so store the assembled archive and redirect to a short-lived
+    // signed URL instead of streaming it through the function.
+    const bundlePath = `installers/bundles/${safeOrgSlug}-${enrollmentKey.slice(0, 8)}.zip`;
+    try {
+      const { error: bundleError } = await service.storage
+        .from(PACKAGE_BUCKET)
+        .upload(bundlePath, zipBuffer, { contentType: "application/zip", upsert: true });
+
+      if (!bundleError) {
+        const { data: signed } = await service.storage
+          .from(PACKAGE_BUCKET)
+          .createSignedUrl(bundlePath, 3600, { download: filename });
+        if (signed?.signedUrl) {
+          return NextResponse.redirect(signed.signedUrl, 302);
+        }
+      } else {
+        console.error("Installer bundle upload failed:", bundleError.message);
+      }
+    } catch (bundleErr) {
+      console.error("Installer bundle upload failed:", bundleErr);
+    }
+
+    // Non-serverless hosts can return the archive directly.
     return new NextResponse(new Uint8Array(zipBuffer), {
       status: 200,
       headers: {

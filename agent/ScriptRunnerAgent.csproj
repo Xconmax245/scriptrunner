@@ -9,6 +9,10 @@
     <RootNamespace>ScriptRunnerAgent</RootNamespace>
     <AssemblyName>ScriptRunnerAgent</AssemblyName>
     <PublishSingleFile Condition="'$(Configuration)' == 'Release'">true</PublishSingleFile>
+    <!-- Compress the single-file bundle: the uncompressed agent is ~71 MB, which
+         exceeds the Supabase Storage upload limit (~50 MB) when the dashboard
+         assembles an installer bundle. -->
+    <EnableCompressionInSingleFile Condition="'$(Configuration)' == 'Release'">true</EnableCompressionInSingleFile>
     <IncludeAllContentForSelfExtract Condition="'$(Configuration)' == 'Release'">true</IncludeAllContentForSelfExtract>
     <SelfContained Condition="'$(Configuration)' == 'Release'">true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
