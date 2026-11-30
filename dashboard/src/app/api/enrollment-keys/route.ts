@@ -9,10 +9,18 @@ import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { z } from "zod";
 import { createServiceClient } from "@/lib/supabase/server";
-import { clientIp, httpErrorResponse, requireAdmin } from "@/lib/auth/authorization";
+import {
+  clientIp,
+  describeValidationError,
+  httpErrorResponse,
+  requireAdmin,
+} from "@/lib/auth/authorization";
 
 const createSchema = z.object({
-  organization_id: z.string().uuid(),
+  // z.guid() (not .uuid()): Zod 4's .uuid() enforces RFC 9562 version/variant
+  // bits and rejects valid-looking ids such as the seeded dev org
+  // 00000000-0000-0000-0000-000000000001.
+  organization_id: z.guid(),
   name: z.string().min(1).max(120).default("Fleet enrollment key"),
   expires_in_hours: z
     .union([z.number().int().min(1).max(24 * 365), z.null()])
@@ -68,7 +76,7 @@ export async function POST(req: NextRequest) {
     const parsed = createSchema.safeParse(await req.json().catch(() => null));
     if (!parsed.success) {
       return NextResponse.json(
-        { error: "Invalid request", details: parsed.error.flatten() },
+        { error: describeValidationError(parsed.error), details: parsed.error.flatten() },
         { status: 422 }
       );
     }

@@ -1,10 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createServiceClient } from "@/lib/supabase/server";
-import { httpErrorResponse, requireAdmin } from "@/lib/auth/authorization";
+import {
+  describeValidationError,
+  httpErrorResponse,
+  requireAdmin,
+} from "@/lib/auth/authorization";
 
 const schema = z.object({
-  organization_id: z.string().uuid(),
+  // z.guid() (not .uuid()): Zod 4's .uuid() enforces RFC 9562 version/variant
+  // bits and rejects valid-looking ids such as the seeded dev org
+  // 00000000-0000-0000-0000-000000000001.
+  organization_id: z.guid(),
   auto_authorize_devices: z.boolean().optional(),
   terminal_inactivity_secs: z.number().int().min(60).max(86400).optional(),
   terminal_max_secs: z.number().int().min(60).max(86400).optional(),
@@ -16,7 +23,7 @@ export async function PATCH(req: NextRequest) {
     const parsed = schema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: "Invalid request", details: parsed.error.flatten() },
+        { error: describeValidationError(parsed.error), details: parsed.error.flatten() },
         { status: 422 }
       );
     }

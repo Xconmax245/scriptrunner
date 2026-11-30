@@ -13,6 +13,7 @@
  */
 import { NextResponse } from "next/server";
 import type { User } from "@supabase/supabase-js";
+import type { ZodError } from "zod";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
 
 export type AdminRole = "owner" | "administrator";
@@ -236,6 +237,17 @@ export async function requireSuperAdmin() {
   }
 
   return user;
+}
+
+/**
+ * Human-readable message for a failed request-body validation, so clients see
+ * which field was rejected instead of a bare "Invalid request".
+ */
+export function describeValidationError(error: ZodError): string {
+  const issue = error.issues[0];
+  if (!issue) return "Invalid request";
+  const field = issue.path.join(".") || "body";
+  return `Invalid request: ${field} — ${issue.message}`;
 }
 
 export function httpErrorResponse(error: unknown) {
