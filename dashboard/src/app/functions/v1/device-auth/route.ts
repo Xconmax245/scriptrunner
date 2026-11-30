@@ -82,11 +82,12 @@ export async function POST(req: NextRequest) {
     }
 
     const keyHash = sha256hex(api_key);
-    const isAutoEnrolled = api_key === "auto_enrolled";
     const prefixMatches = device.api_key_prefix === api_key.substring(0, 8);
     const hashMatches = device.api_key_hash === keyHash;
 
-    if (!isAutoEnrolled && (!prefixMatches || !hashMatches)) {
+    // Every device must present its own credential: prefix and SHA-256 hash must
+    // both match. No sentinel value bypasses this check.
+    if (!prefixMatches || !hashMatches) {
       await new Promise((resolve) => setTimeout(resolve, 250));
       return json({ error: "Authentication failed" }, 401);
     }

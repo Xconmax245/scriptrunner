@@ -179,19 +179,34 @@ export async function POST(req: NextRequest) {
           }
         } catch {}
 
+        // Local cache first, and separately: the deployment filesystem is
+        // read-only on serverless hosts, and a cache failure must never skip the
+        // liveness write below.
         try {
           await saveRmmData(deviceId, {
             service_status: asString(body.service_status, 40) || "running",
             is_elevated: Boolean(body.is_elevated),
             execution_account: asString(body.execution_account, 120),
           });
+        } catch (e) {
+          console.error("Local RMM cache update failed:", e);
+        }
 
+        // Liveness is recorded independently of metadata so an online device
+        // can never be stuck showing as offline.
+        try {
           const { data: currentDev } = await admin.from("devices").select("metadata").eq("id", deviceId).single();
-          const safeMeta = buildSafeDeviceMetadata(currentDev?.metadata, {
-            service_status: asString(body.service_status, 40) || "running",
-            is_elevated: Boolean(body.is_elevated),
-            execution_account: asString(body.execution_account, 120),
-          });
+
+          let safeMeta: Record<string, unknown> | undefined;
+          try {
+            safeMeta = buildSafeDeviceMetadata(currentDev?.metadata, {
+              service_status: asString(body.service_status, 40) || "running",
+              is_elevated: Boolean(body.is_elevated),
+              execution_account: asString(body.execution_account, 120),
+            });
+          } catch (metaErr) {
+            console.error("Heartbeat metadata build failed:", metaErr);
+          }
 
           await admin
             .from("devices")
@@ -200,7 +215,7 @@ export async function POST(req: NextRequest) {
               hostname: asString(body.hostname, 253) || device.hostname,
               operating_system: asString(body.operating_system, 100) || device.operating_system,
               agent_version: asString(body.agent_version, 40) || device.agent_version,
-              metadata: safeMeta,
+              ...(safeMeta ? { metadata: safeMeta } : {}),
             })
             .eq("id", deviceId);
         } catch (e) {

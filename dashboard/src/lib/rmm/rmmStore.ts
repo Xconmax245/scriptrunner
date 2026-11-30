@@ -151,7 +151,13 @@ export async function saveRmmData(
   };
 
   const filePath = path.join(DATA_DIR, `${deviceId}.json`);
-  await fs.writeFile(filePath, JSON.stringify(merged, null, 2), "utf8");
+  try {
+    await fs.writeFile(filePath, JSON.stringify(merged, null, 2), "utf8");
+  } catch {
+    // Serverless hosts mount the deployment read-only, so this cache write
+    // fails there. It is best effort only: callers record the authoritative
+    // state in Postgres and must not be blocked by a cache failure.
+  }
   return merged;
 }
 
