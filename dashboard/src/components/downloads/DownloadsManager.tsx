@@ -383,7 +383,7 @@ export function DownloadsManager({
                   className="btn btn-sm btn-primary"
                   style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
                 >
-                  <Download style={{ width: 13, height: 13 }} /> Download ZIP with This Specific Key
+                  <Download style={{ width: 13, height: 13 }} /> Download Installer ZIP (fleet key included)
                 </button>
                 <button
                   type="button"

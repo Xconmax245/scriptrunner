@@ -29,6 +29,10 @@ const PACKAGE_BUCKET = process.env.PACKAGE_BUCKET || "packages";
 // uploads above ~50 MB, so the stored copy is gzipped (~30 MB). Serverless
 // deployments have no agent/publish directory, which is why the bundle is
 // assembled from Storage rather than from disk.
+// Prebuilt bundle containing the agent, install-service.ps1 and an
+// appsettings.json with the fleet enrollment key. Signing it is instant, unlike
+// assembling a 31 MB archive inside a function.
+const PREBUILT_BUNDLE = "installers/ScriptRunner-Installer.zip";
 const STORED_EXE_GZ = "installers/ScriptRunnerAgent.exe.gz";
 const STORED_EXE = "installers/ScriptRunnerAgent.exe";
 const STORED_PS1 = "installers/install-service.ps1";
@@ -122,6 +126,8 @@ export async function GET(req: NextRequest) {
     const reqProto = req.headers.get("x-forwarded-proto") || (reqHost.includes("localhost") ? "http" : "https");
     const appUrl = `${reqProto}://${reqHost}`;
     const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVoYmFkZm9wZm9sd3dvb3F6emJiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI2ODE1NDYsImV4cCI6MjEwODI1NzU0Nn0.3pEWvB4ulsAPt78COTjmqYFSgXWDP_7vbaR4KBu0MJ4";
+    const safeOrgSlug = (org?.slug || org?.name || "scriptrunner").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const filename = `ScriptRunner-Installer-${safeOrgSlug}.zip`;
 
     // 1. Generate customized appsettings.json
     const appSettingsObj = {
@@ -164,9 +170,22 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // Serverless deployments do not ship the publish output; fall back to the
-    // copy stored in Supabase Storage.
+    // Serverless deployment: no publish output on disk. Serve the prebuilt
+    // bundle. Assembling here is not viable - fetching the 36 MB binary from
+    // Storage alone measured ~19 s and the 31 MB upload back failed.
     if (!exeBuffer) {
+      try {
+        const { data: signed } = await service.storage
+          .from(PACKAGE_BUCKET)
+          .createSignedUrl(PREBUILT_BUNDLE, 3600, { download: filename });
+        if (signed?.signedUrl) {
+          return NextResponse.redirect(signed.signedUrl, 302);
+        }
+      } catch (prebuiltErr) {
+        console.error("Prebuilt installer bundle unavailable:", prebuiltErr);
+      }
+
+      // Last resort: assemble from the stored binary.
       exeBuffer = await loadStoredExe(service);
     }
 
@@ -243,8 +262,6 @@ SECURITY NOTE:
     }
 
     const zipBuffer = createZipArchive(zipEntries);
-    const safeOrgSlug = (org?.slug || org?.name || "scriptrunner").replace(/[^a-zA-Z0-9_-]/g, "_");
-    const filename = `ScriptRunner-Installer-${safeOrgSlug}.zip`;
 
     // The bundle is ~36 MB. Serverless functions cap the response body at a few
     // megabytes, so store the assembled archive and redirect to a short-lived
