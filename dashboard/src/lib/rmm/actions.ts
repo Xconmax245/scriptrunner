@@ -355,6 +355,18 @@ export async function publishPackageAction(form: FormData): Promise<void> {
     }
 
     const requiresReboot = text(form, "requires_reboot", 10) === "on";
+    // Generic EXE packages have no reliable product identifier, so a zero
+    // installer exit code is the verification signal. Without this default the
+    // agent installs the file and then reports failure because it has nothing
+    // to verify against (same default as storePackageFile).
+    const submittedDetectionRules = jsonObject(
+      text(form, "detection_rules", 8192),
+      "Detection rules"
+    );
+    const detectionRules =
+      Object.keys(submittedDetectionRules).length > 0
+        ? submittedDetectionRules
+        : { type: "installer_exit_code" };
 
     // A known previous approved version is the only rollback path that can be
     // advertised. Arbitrary installers are never assumed to be reversible.
@@ -383,11 +395,18 @@ export async function publishPackageAction(form: FormData): Promise<void> {
         install_args: optionalText(form, "install_args", 2000),
         uninstall_args: optionalText(form, "uninstall_args", 2000),
         repair_args: optionalText(form, "repair_args", 2000),
-        detection_rules: jsonObject(text(form, "detection_rules", 8192), "Detection rules"),
+        detection_rules: detectionRules,
         prerequisites: jsonArray(text(form, "prerequisites", 16384), "Prerequisites"),
         requires_reboot: requiresReboot,
         rollback_version_id: rollbackVersionId,
-        approval_status: "pending",
+        // Administrator uploads are approved on submit. A pending version makes
+        // rmm_claim_deployment() mark every claimed job as "blocked" until an
+        // administrator clicks Approve, so nothing installs automatically.
+        // Rejection is still available through approvePackageVersionAction().
+        approval_status: "approved",
+        approved_by: admin.userId,
+        approved_at: new Date().toISOString(),
+        published_at: new Date().toISOString(),
         created_by: admin.userId,
       })
       .select("id")
