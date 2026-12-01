@@ -74,6 +74,37 @@ public static class AgentInstaller
     public static string AgentVersion =>
         Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0";
 
+    /// <summary>
+    /// Directory of the running executable.
+    ///
+    /// A single-file publish with IncludeAllContentForSelfExtract runs from a
+    /// temporary extraction folder, so AppContext.BaseDirectory is NOT where
+    /// appsettings.json is written - the executable's own directory is. Reading
+    /// the configuration from the process base directory made every published
+    /// installer silently fall back to defaults with no enrollment key.
+    /// </summary>
+    public static string ExecutableDirectory
+    {
+        get
+        {
+            try
+            {
+                string? exePath = Environment.ProcessPath;
+                string? directory = string.IsNullOrWhiteSpace(exePath) ? null : Path.GetDirectoryName(exePath);
+                if (!string.IsNullOrWhiteSpace(directory))
+                {
+                    return directory;
+                }
+            }
+            catch
+            {
+                // Fall through to the process base directory.
+            }
+
+            return AppContext.BaseDirectory;
+        }
+    }
+
     public static string GetLogPath()
     {
         try
@@ -222,7 +253,7 @@ public static class AgentInstaller
             Directory.CreateDirectory(stateDir);
             Directory.CreateDirectory(workDir);
 
-            RunCommandTimed("sc.exe", $"stop {ServiceName}", 8000);
+            RunCommandTimed("sc.exe", $"stop {ServiceName}", 20000);
             KillOtherAgentProcesses();
             await Task.Delay(800);
 
@@ -413,10 +444,10 @@ public static class AgentInstaller
                 return ExitCodes.AccessDenied;
             }
 
-            RunCommandTimed("sc.exe", $"stop {ServiceName}", 8000);
+            RunCommandTimed("sc.exe", $"stop {ServiceName}", 20000);
             KillOtherAgentProcesses();
             Thread.Sleep(600);
-            int deleteExit = RunCommandTimed("sc.exe", $"delete {ServiceName}", 8000);
+            int deleteExit = RunCommandTimed("sc.exe", $"delete {ServiceName}", 20000);
             Log($"Service removal exit code: {deleteExit}.");
 
             string installDir = Path.Combine(
@@ -460,7 +491,7 @@ public static class AgentInstaller
             string? path = options.ConfigPath;
             if (string.IsNullOrWhiteSpace(path))
             {
-                string besideInstaller = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
+                string besideInstaller = Path.Combine(ExecutableDirectory, "appsettings.json");
                 if (File.Exists(besideInstaller)) path = besideInstaller;
             }
 
@@ -481,7 +512,7 @@ public static class AgentInstaller
 
         if (!loaded)
         {
-            Log("No configuration file found next to the installer; using built-in defaults.");
+            Log($"No configuration file found next to the installer in {ExecutableDirectory}; using built-in defaults.");
             if (JsonNode.Parse(GetDefaultAppSettings()) is JsonObject defaults)
             {
                 MergeJson(config, defaults);
@@ -513,7 +544,7 @@ public static class AgentInstaller
 
     private static IEnumerable<string> LocalOverridePaths(InstallOptions options)
     {
-        yield return Path.Combine(AppContext.BaseDirectory, "appsettings.local.json");
+        yield return Path.Combine(ExecutableDirectory, "appsettings.local.json");
 
         if (!string.IsNullOrWhiteSpace(options.ConfigPath))
         {
@@ -737,16 +768,18 @@ public static class AgentInstaller
         try
         {
             Log("Registering the Windows Service.");
-            RunCommandTimed("sc.exe", $"stop {ServiceName}", 6000);
+            // Service control calls can be slow on machines with real-time
+            // antivirus scanning, and a missed create means no service at all.
+            RunCommandTimed("sc.exe", $"stop {ServiceName}", 20000);
             Thread.Sleep(400);
-            RunCommandTimed("sc.exe", $"delete {ServiceName}", 6000);
+            RunCommandTimed("sc.exe", $"delete {ServiceName}", 20000);
             Thread.Sleep(500);
 
             string binPath = $"\"{targetExePath}\" --service";
             int createExit = RunCommandTimed(
                 "sc.exe",
                 $"create {ServiceName} binPath= \"{binPath}\" start= auto DisplayName= \"ScriptRunner Authorized Agent\" obj= LocalSystem",
-                8000);
+                30000);
             Log($"Service creation exit code: {createExit}.");
             if (createExit != 0)
             {
@@ -757,13 +790,13 @@ public static class AgentInstaller
             RunCommandTimed(
                 "sc.exe",
                 $"description {ServiceName} \"Authorized corporate background execution agent for remote PowerShell administration.\"",
-                4000);
+                15000);
             RunCommandTimed(
                 "sc.exe",
                 $"failure {ServiceName} reset= 86400 actions= restart/5000/restart/10000/restart/30000",
-                4000);
+                15000);
 
-            int startExit = RunCommandTimed("sc.exe", $"start {ServiceName}", 8000);
+            int startExit = RunCommandTimed("sc.exe", $"start {ServiceName}", 30000);
             Log($"Service start exit code: {startExit}.");
 
             // sc.exe returns 1056 when the service is already running.

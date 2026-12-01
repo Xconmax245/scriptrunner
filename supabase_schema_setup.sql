@@ -4830,11 +4830,14 @@ BEGIN
     FOR UPDATE;  -- Serializes concurrent enrollment for this org
 
     IF FOUND THEN
-        -- Count currently active/pending devices (billable states).
+        -- Count currently active/pending devices (billable states). Both columns
+        -- must be qualified: organization_id and enrollment_status are also OUT
+        -- column names of this function, so unqualified references are ambiguous
+        -- and raise SQLSTATE 42702 at execution time.
         SELECT COUNT(*)::INT INTO v_device_count
-        FROM devices
-        WHERE organization_id = v_key.organization_id
-          AND enrollment_status IN ('enrolled', 'unauthorized');
+        FROM devices d
+        WHERE d.organization_id = v_key.organization_id
+          AND d.enrollment_status IN ('enrolled', 'unauthorized');
 
         IF v_device_count >= v_device_limit THEN
             RETURN QUERY SELECT 'device_limit_reached'::TEXT, NULL::UUID, v_key.organization_id, NULL::TEXT;

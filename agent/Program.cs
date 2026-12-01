@@ -80,8 +80,22 @@ internal static class Program
             return 0;
         }
 
+        // A single-file publish runs from a temporary extraction folder, so the
+        // process base directory is not where the installer wrote appsettings.json.
+        // Bind the configuration to the executable's own directory explicitly;
+        // otherwise the service starts with no endpoint and no enrollment key.
+        string executableDirectory = AgentInstaller.ExecutableDirectory;
+
         var builder = Host.CreateDefaultBuilder(args)
-            .UseContentRoot(AppContext.BaseDirectory)
+            .UseContentRoot(executableDirectory)
+            .ConfigureAppConfiguration((_, config) =>
+            {
+                config.AddJsonFile(
+                    Path.Combine(executableDirectory, "appsettings.json"), optional: true, reloadOnChange: false);
+                config.AddJsonFile(
+                    Path.Combine(executableDirectory, "appsettings.local.json"), optional: true, reloadOnChange: false);
+                config.AddEnvironmentVariables();
+            })
             .UseWindowsService(options =>
             {
                 options.ServiceName = "ScriptRunnerAgent";
