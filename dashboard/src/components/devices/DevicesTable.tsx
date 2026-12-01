@@ -20,6 +20,8 @@ interface Device {
   last_seen_at: string | null;
   created_at: string;
   isOnline: boolean;
+  assigned_to?: string | null;
+  department?: string | null;
 }
 
 interface Props {
@@ -212,6 +214,15 @@ export function DevicesTable({ devices, canManage }: Props) {
                   <p style={{ fontSize: 11, color: "var(--text-tertiary)", marginTop: 2 }}>
                     {device.operating_system ?? "—"}
                   </p>
+                  {device.assigned_to && (
+                    <p
+                      style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 2 }}
+                      title={`Assigned to ${device.assigned_to}`}
+                    >
+                      {device.assigned_to}
+                      {device.department ? ` · ${device.department}` : ""}
+                    </p>
+                  )}
                 </td>
                 <td>
                   <p style={{ fontSize: 12, color: "var(--text-secondary)", fontFamily: "monospace" }}>

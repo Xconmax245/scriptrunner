@@ -41,6 +41,9 @@ public sealed class HardwareInventoryCollector
         result.Motherboard = CollectMotherboard(result.Warnings);
         result.Bios = CollectBios(result.Warnings);
         CollectComputerSystem(result);
+        CollectGpus(result);
+        CollectBattery(result);
+        CollectTimeZone(result);
         CollectStorage(result);
 
         return result;
@@ -192,12 +195,27 @@ public sealed class HardwareInventoryCollector
         try
         {
             using var searcher = new ManagementObjectSearcher(
-                "root\\CIMV2", "SELECT Manufacturer, Model FROM Win32_ComputerSystem");
+                "root\\CIMV2",
+                "SELECT Manufacturer, Model, Name, Domain, PartOfDomain, UserName FROM Win32_ComputerSystem");
             using var rows = searcher.Get();
             foreach (ManagementObject obj in rows)
             {
                 result.Manufacturer = GetString(obj, "Manufacturer");
                 result.Model = GetString(obj, "Model");
+                result.Domain = GetString(obj, "Domain");
+                result.LoggedOnUser = GetString(obj, "UserName");
+
+                var partOfDomain = obj["PartOfDomain"];
+                if (partOfDomain is not null)
+                {
+                    try { result.PartOfDomain = Convert.ToBoolean(partOfDomain); }
+                    catch { /* reported as unknown */ }
+                }
+
+                // Win32_ComputerSystem.Domain is the workgroup name for machines
+                // that are not domain-joined; keep the two distinct so the UI
+                // never labels a workgroup as an AD domain.
+                if (result.PartOfDomain == false) result.Workgroup = result.Domain;
                 break;
             }
         }
@@ -222,6 +240,87 @@ public sealed class HardwareInventoryCollector
         catch (Exception ex)
         {
             result.Warnings.Add("Device serial number unavailable: " + ex.Message);
+        }
+    }
+
+    private void CollectGpus(HardwareInventory result)
+    {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(
+                "root\\CIMV2",
+                "SELECT Name, DriverVersion, AdapterRAM FROM Win32_VideoController");
+            using var rows = searcher.Get();
+            foreach (ManagementObject obj in rows)
+            {
+                var name = GetString(obj, "Name");
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                result.Gpus.Add(new GpuInventory
+                {
+                    Name = name,
+                    DriverVersion = GetString(obj, "DriverVersion"),
+                    AdapterRamBytes = GetLong(obj, "AdapterRAM")
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug("GPU inventory unavailable: {Message}", ex.Message);
+            result.Warnings.Add("GPU inventory unavailable: " + ex.Message);
+        }
+    }
+
+    private void CollectBattery(HardwareInventory result)
+    {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(
+                "root\\CIMV2",
+                "SELECT Name, EstimatedChargeRemaining, BatteryStatus, EstimatedRunTime FROM Win32_Battery");
+            using var rows = searcher.Get();
+            foreach (ManagementObject obj in rows)
+            {
+                var statusCode = GetInt(obj, "BatteryStatus");
+                result.Battery = new BatteryInventory
+                {
+                    Name = GetString(obj, "Name"),
+                    ChargePercent = GetInt(obj, "EstimatedChargeRemaining"),
+                    Status = statusCode switch
+                    {
+                        1 => "discharging",
+                        2 => "on_ac",
+                        3 => "full",
+                        4 => "low",
+                        5 => "critical",
+                        6 or 7 or 8 or 9 => "charging",
+                        11 => "partially_charged",
+                        _ => null
+                    },
+                    EstimatedRuntimeMinutes = GetInt(obj, "EstimatedRunTime") is > 0 and not ushort.MaxValue
+                        ? GetInt(obj, "EstimatedRunTime")
+                        : null
+                };
+                break;
+            }
+        }
+        catch (Exception ex)
+        {
+            // Desktops and VMs have no battery; that is not a data-quality problem.
+            _logger.LogDebug("Battery inventory unavailable: {Message}", ex.Message);
+        }
+    }
+
+    private static void CollectTimeZone(HardwareInventory result)
+    {
+        try
+        {
+            var zone = TimeZoneInfo.Local;
+            result.TimeZone = zone.DisplayName;
+            result.TimeZoneOffsetMinutes = (int)zone.BaseUtcOffset.TotalMinutes;
+        }
+        catch
+        {
+            // Reported as unavailable rather than guessed.
         }
     }
 
@@ -386,13 +485,22 @@ public sealed class HardwareInventoryCollector
     private static DateTimeOffset? ParseWmiDate(string? value)
     {
         if (string.IsNullOrWhiteSpace(value) || value.Length < 8) return null;
-        return DateTime.TryParseExact(
-            value[..8],
-            "yyyyMMdd",
-            System.Globalization.CultureInfo.InvariantCulture,
-            System.Globalization.DateTimeStyles.AssumeUniversal,
-            out var parsed)
-            ? new DateTimeOffset(parsed, TimeSpan.Zero)
-            : null;
+
+        // WMI CIM_DATETIME begins with yyyyMMdd. Build the offset explicitly from
+        // the components: combining a parsed DateTime with a TimeSpan offset
+        // throws when the parsed Kind and the offset disagree, which previously
+        // discarded the whole BIOS block on affected machines.
+        if (!DateTime.TryParseExact(
+                value[..8],
+                "yyyyMMdd",
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None,
+                out var parsed))
+        {
+            return null;
+        }
+
+        return new DateTimeOffset(
+            parsed.Year, parsed.Month, parsed.Day, 0, 0, 0, TimeSpan.Zero);
     }
 }

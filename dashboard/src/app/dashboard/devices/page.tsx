@@ -41,9 +41,15 @@ export default async function DevicesPage() {
   const onlineThresholdMs = 90 * 1000;
 
   const devicesWithStatus = devices.map((d) => {
-    const meta = (d.metadata ?? {}) as { service_status?: string; is_elevated?: boolean };
+    const meta = (d.metadata ?? {}) as {
+      service_status?: string;
+      is_elevated?: boolean;
+      profile?: { assigned_to?: string | null; department?: string | null };
+    };
     return {
       ...d,
+      assigned_to: meta.profile?.assigned_to ?? null,
+      department: meta.profile?.department ?? null,
       service_status: d.service_status ?? meta.service_status ?? "running",
       is_elevated: d.is_elevated ?? meta.is_elevated ?? false,
       isOnline:

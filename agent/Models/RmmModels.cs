@@ -18,9 +18,39 @@ public sealed class HardwareInventory
     public string? Model { get; set; }
     public string? SerialNumber { get; set; }
     public string? DeviceId { get; set; }
+    /// <summary>NetBIOS or DNS domain the machine is joined to, when any.</summary>
+    public string? Domain { get; set; }
+    /// <summary>Workgroup name for machines that are not domain-joined.</summary>
+    public string? Workgroup { get; set; }
+    /// <summary>Part of an Active Directory domain, when reported.</summary>
+    public bool? PartOfDomain { get; set; }
+    /// <summary>User signed in at the console (DOMAIN\user), when reported.</summary>
+    public string? LoggedOnUser { get; set; }
+    /// <summary>Local time zone as reported by the operating system.</summary>
+    public string? TimeZone { get; set; }
+    /// <summary>Local time-zone offset in minutes from UTC.</summary>
+    public int? TimeZoneOffsetMinutes { get; set; }
+    public List<GpuInventory> Gpus { get; set; } = new();
+    public BatteryInventory? Battery { get; set; }
     public List<StorageDeviceInventory> Storage { get; set; } = new();
     public DateTimeOffset CollectedAt { get; set; } = DateTimeOffset.UtcNow;
     public List<string> Warnings { get; set; } = new();
+}
+
+public sealed class GpuInventory
+{
+    public string? Name { get; set; }
+    public string? DriverVersion { get; set; }
+    public long? AdapterRamBytes { get; set; }
+}
+
+public sealed class BatteryInventory
+{
+    public string? Name { get; set; }
+    public int? ChargePercent { get; set; }
+    /// <summary>charging, discharging, full, unknown.</summary>
+    public string? Status { get; set; }
+    public int? EstimatedRuntimeMinutes { get; set; }
 }
 
 public sealed class CpuInventory

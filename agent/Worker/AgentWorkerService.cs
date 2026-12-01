@@ -2,6 +2,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using ScriptRunnerAgent.Configuration;
+using ScriptRunnerAgent.Installer;
 using ScriptRunnerAgent.Models;
 using ScriptRunnerAgent.Services;
 
@@ -39,7 +40,7 @@ public class AgentWorkerService : BackgroundService
     {
         Hostname = Environment.MachineName,
         OperatingSystem = OperatingSystemInfo.Describe(),
-        AgentVersion = "1.1.0",
+        AgentVersion = AgentInstaller.AgentVersion,
         ServiceStatus = "running",
         IsElevated = ExecutionContextInfo.IsElevated,
         ExecutionAccount = ExecutionContextInfo.AccountName,

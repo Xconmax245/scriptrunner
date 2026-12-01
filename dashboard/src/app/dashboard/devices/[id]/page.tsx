@@ -7,6 +7,10 @@ import { formatDistanceToNow, format } from "date-fns";
 import { JobStateBadge } from "@/components/jobs/JobStateBadge";
 import { DeviceStatusActions } from "@/components/devices/DeviceStatusActions";
 import { DeviceRmmPanels } from "@/components/devices/DeviceRmmPanels";
+import {
+  DeviceProfilePanel,
+  type DeviceProfileSource,
+} from "@/components/devices/DeviceProfilePanel";
 import { PageTransition } from "@/components/layout/PageTransition";
 import type { Database } from "@/types/database";
 import {
@@ -235,6 +239,12 @@ export default async function DeviceDetailPage({ params }: PageProps) {
             </p>
           </div>
         </div>
+
+        {/* Human-facing identity, ownership and hardware details */}
+        <DeviceProfilePanel
+          device={device as unknown as DeviceProfileSource}
+          canManage={canManage}
+        />
 
         {/* RMM panels: health, inventory, telemetry, monitors, software, deployments */}
         <DeviceRmmPanels deviceId={device.id} organizationId={device.organization_id} />
