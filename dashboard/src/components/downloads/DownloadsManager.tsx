@@ -139,8 +139,11 @@ export function DownloadsManager({
     setDownloading(true);
     setDownloadError(null);
     try {
+      // Cache-bust: an installer ZIP served from a stale response can carry an
+      // enrollment key that has since been revoked, which fails at install time.
       const res = await fetch(
-        key ? `/api/agent/installer?key=${encodeURIComponent(key)}` : "/api/agent/installer"
+        `${key ? `/api/agent/installer?key=${encodeURIComponent(key)}&` : "/api/agent/installer?"}t=${Date.now()}`,
+        { cache: "no-store" }
       );
 
       if (!res.ok) {

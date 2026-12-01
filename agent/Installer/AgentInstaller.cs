@@ -371,6 +371,23 @@ public static class AgentInstaller
             else
             {
                 var result = await EnrollDirectlyAsync(endpointUrl, anonKey, enrollmentKey, deviceId, installId);
+                if (!result.success && result.fatal)
+                {
+                    // A rejected key (revoked, expired, or never existed) is not
+                    // transient: retrying in the background can never succeed and
+                    // the computer would silently never register. This is what a
+                    // stale installer ZIP looks like, so say so explicitly.
+                    string message =
+                        "This installer's enrollment key was rejected by the dashboard server" +
+                        (string.IsNullOrWhiteSpace(result.error) ? "" : $" ({result.error})") +
+                        ". The installer package is expired or revoked. Download a fresh installer " +
+                        "package from Dashboard > Downloads and run it again.";
+                    Log($"FAILED: {message} Error code {ExitCodes.InstallFailure}.");
+                    WriteStatusFile(statusFile, "Rejected", deviceId, result.error);
+                    ShowErrorDialog(message, options.Interactive);
+                    return ExitCodes.InstallFailure;
+                }
+
                 if (result.success && !string.IsNullOrEmpty(result.apiKey))
                 {
                     identity["device_id"] = result.deviceId ?? deviceId;
@@ -665,7 +682,7 @@ public static class AgentInstaller
     // Enrollment
     // ---------------------------------------------------------------------
 
-    private static async Task<(bool success, string? deviceId, string? apiKey, string? orgId, string? error)>
+    private static async Task<(bool success, string? deviceId, string? apiKey, string? orgId, string? error, bool fatal)>
         EnrollDirectlyAsync(string baseUrl, string anonKey, string enrollmentKey, string deviceId, string installId)
     {
         try
@@ -698,7 +715,7 @@ public static class AgentInstaller
                 string? resOrgId = doc?["organization_id"]?.GetValue<string>();
 
                 // Never log the response body: it contains the permanent device credential.
-                return (true, resDeviceId, resApiKey, resOrgId, null);
+                return (true, resDeviceId, resApiKey, resOrgId, null, false);
             }
 
             string? error = null;
@@ -712,11 +729,17 @@ public static class AgentInstaller
                 // Response was not JSON; do not log the raw body in case it echoes a credential.
             }
 
-            return (false, null, null, null, $"HTTP {(int)response.StatusCode}{(string.IsNullOrWhiteSpace(error) ? "" : ": " + error)}");
+            // 401/403 mean the credential itself was rejected. 400 covers the
+            // validation errors the gateway returns for a malformed or revoked
+            // key. Everything else (5xx, timeouts) stays retryable.
+            bool fatal = (int)response.StatusCode is 400 or 401 or 403;
+            return (false, null, null, null,
+                $"HTTP {(int)response.StatusCode}{(string.IsNullOrWhiteSpace(error) ? "" : ": " + error)}",
+                fatal);
         }
         catch (Exception ex)
         {
-            return (false, null, null, null, $"{ex.GetType().Name}");
+            return (false, null, null, null, $"{ex.GetType().Name}", false);
         }
     }
 
