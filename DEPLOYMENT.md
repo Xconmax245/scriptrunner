@@ -101,7 +101,18 @@ dotnet publish agent\ScriptRunnerAgent.csproj -c Release -o agent\publish
 Copy-Item "agent\Installer\*" "agent\publish\" -Force
 ```
 
-### Step 4.3: Authenticode Code Signing (Production)
+### Step 4.3: Publish Organization Installer Bundles
+Production installer downloads are served from Supabase Storage, so the per-organization ZIP is assembled here on the release machine rather than inside the dashboard function:
+```powershell
+# Every active organization, or a single one:
+pwsh scripts\Build-InstallerBundle.ps1
+pwsh scripts\Build-InstallerBundle.ps1 -OrgSlug acme-dev
+```
+For each organization the script generates a fresh enrollment key (90 days, 50 enrollments), packages `ScriptRunnerAgent.exe`, `appsettings.json`, `install-service.ps1` and `README.txt`, and uploads the archive to `installers/bundles/<slug>.zip`, which `/api/agent/installer` serves for that organization. With a single organization it also refreshes `installers/ScriptRunner-Installer.zip` (the fallback bundle), and it always refreshes `installers/ScriptRunnerAgent.exe` and `installers/install-service.ps1`.
+
+Re-run the script whenever a bundle key is revoked, expires, or reaches its enrollment limit - until then downloads keep serving the cached bundle.
+
+### Step 4.4: Authenticode Code Signing (Production)
 Sign the executable using your corporate Code Signing Certificate to establish identity and prevent tampering warnings:
 ```powershell
 & "C:\Program Files (x86)\Windows Kits\10\bin\10.0.22621.0\x64\signtool.exe" sign `

@@ -63,6 +63,12 @@ public static class AgentInstaller
 
         /// <summary>/norestart is accepted; the installer never reboots the machine.</summary>
         public bool NoRestart { get; init; } = true;
+
+        /// <summary>
+        /// True only for a double-click with no switches. An unattended or
+        /// scripted install must never open a window that could stall it.
+        /// </summary>
+        public bool Interactive { get; init; }
     }
 
     public static string AgentVersion =>
@@ -320,8 +326,16 @@ public static class AgentInstaller
             }
             else if (string.IsNullOrWhiteSpace(enrollmentKey))
             {
-                Log("WARNING: no organization enrollment key is configured, so this device cannot enroll. Generate a key in Dashboard > Devices > Provisioning Setup and put it in appsettings.json next to the installer, then re-run it.");
-                WriteStatusFile(statusFile, "Enrolling", deviceId, "No organization enrollment key configured");
+                // Installing without a key used to report success while the
+                // computer could never register, so it silently never appeared
+                // in the dashboard. Fail loudly instead.
+                const string message =
+                    "No organization enrollment key is configured, so this computer cannot register with the dashboard. " +
+                    "Generate a key under Dashboard > Downloads, put it in appsettings.local.json next to this installer, and run it again.";
+                Log($"FAILED: {message} Error code {ExitCodes.InstallFailure}.");
+                WriteStatusFile(statusFile, "NotEnrolled", deviceId, "No organization enrollment key configured");
+                ShowErrorDialog(message, options.Interactive);
+                return ExitCodes.InstallFailure;
             }
             else
             {
@@ -438,6 +452,9 @@ public static class AgentInstaller
 
     private static JsonObject LoadConfiguration(InstallOptions options)
     {
+        var config = new JsonObject();
+        bool loaded = false;
+
         try
         {
             string? path = options.ConfigPath;
@@ -452,7 +469,8 @@ public static class AgentInstaller
                 Log($"Reading installation configuration from {path}.");
                 if (JsonNode.Parse(File.ReadAllText(path)) is JsonObject parsed)
                 {
-                    return parsed;
+                    MergeJson(config, parsed);
+                    loaded = true;
                 }
             }
         }
@@ -461,8 +479,92 @@ public static class AgentInstaller
             Log($"WARNING: configuration file could not be read ({ex.GetType().Name}); using built-in defaults.");
         }
 
-        Log("No configuration file found next to the installer; using built-in defaults.");
-        return JsonNode.Parse(GetDefaultAppSettings()) as JsonObject ?? new JsonObject();
+        if (!loaded)
+        {
+            Log("No configuration file found next to the installer; using built-in defaults.");
+            if (JsonNode.Parse(GetDefaultAppSettings()) is JsonObject defaults)
+            {
+                MergeJson(config, defaults);
+            }
+        }
+
+        // appsettings.local.json is untracked, so a technician can drop their
+        // organization's enrollment key next to a published agent without
+        // editing (or committing) the shipped appsettings.json.
+        foreach (string overridePath in LocalOverridePaths(options))
+        {
+            try
+            {
+                if (!File.Exists(overridePath)) continue;
+                if (JsonNode.Parse(File.ReadAllText(overridePath)) is JsonObject local)
+                {
+                    MergeJson(config, local);
+                    Log($"Applied local configuration override from {overridePath}.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"WARNING: local configuration override {overridePath} could not be read ({ex.GetType().Name}).");
+            }
+        }
+
+        return config;
+    }
+
+    private static IEnumerable<string> LocalOverridePaths(InstallOptions options)
+    {
+        yield return Path.Combine(AppContext.BaseDirectory, "appsettings.local.json");
+
+        if (!string.IsNullOrWhiteSpace(options.ConfigPath))
+        {
+            string? directory = Path.GetDirectoryName(options.ConfigPath);
+            if (!string.IsNullOrWhiteSpace(directory))
+            {
+                yield return Path.Combine(directory, "appsettings.local.json");
+            }
+        }
+    }
+
+    /// <summary>Recursively overlays <paramref name="source"/> onto <paramref name="target"/>.</summary>
+    private static void MergeJson(JsonObject target, JsonObject source)
+    {
+        foreach (var (key, value) in source)
+        {
+            if (value is JsonObject sourceChild && target[key] is JsonObject targetChild)
+            {
+                MergeJson(targetChild, sourceChild);
+            }
+            else
+            {
+                target[key] = value?.DeepClone();
+            }
+        }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int MessageBox(IntPtr hWnd, string text, string caption, uint type);
+
+    /// <summary>
+    /// Surfaces a fatal configuration error on an interactive double-click
+    /// install. Unattended installs only log, so a modal window can never block
+    /// automation.
+    /// </summary>
+    private static void ShowErrorDialog(string message, bool interactive)
+    {
+        if (!interactive) return;
+
+        try
+        {
+            MessageBox(
+                IntPtr.Zero,
+                $"{message}{Environment.NewLine}{Environment.NewLine}Details: {GetLogPath()}",
+                "ScriptRunner Agent installation failed",
+                0x00000010 /* MB_ICONERROR | MB_OK */);
+        }
+        catch
+        {
+            // A missing dialog must never crash the installer.
+        }
     }
 
     private static string? GetString(JsonObject config, string name) =>

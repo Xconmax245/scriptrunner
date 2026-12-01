@@ -33,6 +33,12 @@ The customer-specific `ScriptRunnerSetup.exe` (the published agent executable, r
 ### Configuration and secrets
 
 - Endpoint and enrollment configuration is read from `appsettings.json` next to the setup executable, or from the file passed with `/config=`.
+- `appsettings.local.json` beside the executable is layered on top and is git-ignored, so a locally published build can carry this organization's enrollment key without editing the tracked `appsettings.json`:
+  ```json
+  { "ScriptRunner": { "EnrollmentKey": "<key from Dashboard > Downloads>" } }
+  ```
+  `dotnet publish` copies it automatically when the file exists.
+- A double-click install with no enrollment key and no existing device identity now fails with error code 1603 and an on-screen message instead of silently installing a computer that can never appear in the dashboard.
 - Enrollment credentials are **never** accepted as command-line arguments, so they cannot leak through the process command line, task schedulers or deployment tool logs.
 - The enrollment key and the returned device credential are never written to `installer.log`. The installed `appsettings.json` and the state folder are ACL-restricted to Administrators, SYSTEM and the service account.
 - Reinstalling or upgrading preserves `device.json`, so repeated installations do not create duplicate device registrations. Use `/freshidentity` only when a new registration is intended.

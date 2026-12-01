@@ -167,7 +167,9 @@ internal static class Program
             StateDirectory = stateDir,
             ConfigPath = string.IsNullOrWhiteSpace(configPath) ? null : configPath,
             PreserveIdentity = preserveIdentity,
-            NoRestart = HasAny(args, "/norestart", "--norestart")
+            NoRestart = HasAny(args, "/norestart", "--norestart"),
+            // No switches means a double-click: a failure dialog is expected.
+            Interactive = args.Length == 0
         };
     }
 

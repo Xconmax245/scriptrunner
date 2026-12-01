@@ -154,6 +154,14 @@ export function DownloadsManager({
       const contentType = res.headers.get("content-type") ?? "";
       if (contentType.includes("application/json")) {
         const payload = await res.json().catch(() => null);
+        // A large bundle is served from Storage through a short-lived signed
+        // URL. Navigating to it (instead of fetching it) keeps the browser from
+        // failing the cross-origin CORS check; the URL carries an attachment
+        // disposition, so the page is not replaced by the download.
+        if (payload?.url) {
+          window.location.assign(payload.url);
+          return;
+        }
         setDownloadError(payload?.error ?? "Installer download failed.");
         return;
       }

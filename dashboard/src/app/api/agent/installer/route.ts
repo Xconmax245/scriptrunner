@@ -33,6 +33,8 @@ const PACKAGE_BUCKET = process.env.PACKAGE_BUCKET || "packages";
 // appsettings.json with the fleet enrollment key. Signing it is instant, unlike
 // assembling a 31 MB archive inside a function.
 const PREBUILT_BUNDLE = "installers/ScriptRunner-Installer.zip";
+// One bundle per organization, published by scripts/Build-InstallerBundle.ps1.
+const orgBundlePath = (slug: string) => `installers/bundles/${slug}.zip`;
 const STORED_EXE_GZ = "installers/ScriptRunnerAgent.exe.gz";
 const STORED_EXE = "installers/ScriptRunnerAgent.exe";
 const STORED_PS1 = "installers/install-service.ps1";
@@ -85,6 +87,85 @@ export async function GET(req: NextRequest) {
       .eq("id", admin.organizationId)
       .single();
 
+    const reqHost = req.headers.get("x-forwarded-host") || req.headers.get("host") || "scriptrunner-dasboard.vercel.app";
+    const reqProto = req.headers.get("x-forwarded-proto") || (reqHost.includes("localhost") ? "http" : "https");
+    const appUrl = `${reqProto}://${reqHost}`;
+    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVoYmFkZm9wZm9sd3dvb3F6emJiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI2ODE1NDYsImV4cCI6MjEwODI1NzU0Nn0.3pEWvB4ulsAPt78COTjmqYFSgXWDP_7vbaR4KBu0MJ4";
+    const safeOrgSlug = (org?.slug || org?.name || "scriptrunner").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const filename = `ScriptRunner-Installer-${safeOrgSlug}.zip`;
+
+    // Resolve the agent binary before creating a credential: a download served
+    // from the prebuilt bundle never uses a newly generated key, and creating
+    // one anyway left unused "Installer Package" keys on every click.
+    let exeBuffer: Buffer | null = null;
+    for (const exePath of POSSIBLE_EXE_PATHS) {
+      if (fsSync.existsSync(/*turbopackIgnore: true*/ exePath)) {
+        try {
+          exeBuffer = await fs.readFile(/*turbopackIgnore: true*/ exePath);
+          break;
+        } catch {}
+      }
+    }
+
+    // Production: prefer the bundle built for this organization. It already
+    // carries that organization's own enrollment key, so it can be served
+    // straight from Storage without assembling anything in the function.
+    if (!exeBuffer) {
+      try {
+        const { data: signed } = await service.storage
+          .from(PACKAGE_BUCKET)
+          .createSignedUrl(orgBundlePath(safeOrgSlug), 3600, { download: filename });
+        if (signed?.signedUrl) {
+          return NextResponse.json({ url: signed.signedUrl, filename }, { headers: { "Cache-Control": "no-store" } });
+        }
+      } catch (orgBundleErr) {
+        console.error("Organization installer bundle unavailable:", orgBundleErr);
+      }
+    }
+
+    // No per-organization bundle yet: fall back to the shared prebuilt bundle.
+    // Assembling here is not viable - fetching the 36 MB binary from Storage
+    // alone measured ~19 s and the 31 MB upload back failed.
+    if (!exeBuffer) {
+      try {
+        const { data: signed } = await service.storage
+          .from(PACKAGE_BUCKET)
+          .createSignedUrl(PREBUILT_BUNDLE, 3600, { download: filename });
+        if (signed?.signedUrl) {
+          // Returned as JSON, not a redirect: fetch() follows a redirect to the
+          // Storage origin and fails the CORS check with "Failed to fetch".
+          // The dashboard navigates to this URL instead.
+          return NextResponse.json({ url: signed.signedUrl, filename }, { headers: { "Cache-Control": "no-store" } });
+        }
+      } catch (prebuiltErr) {
+        console.error("Prebuilt installer bundle unavailable:", prebuiltErr);
+      }
+
+      // Last resort: assemble from the stored binary.
+      exeBuffer = await loadStoredExe(service);
+    }
+
+    if (!exeBuffer) {
+      // Redirect to a hosted installer when one is configured, and otherwise
+      // return JSON (never a broken download) that the dashboard renders as an
+      // error.
+      const hostedInstaller = process.env.AGENT_INSTALLER_URL;
+      if (hostedInstaller) {
+        return NextResponse.json({ url: hostedInstaller, filename }, { headers: { "Cache-Control": "no-store" } });
+      }
+      return NextResponse.json(
+        {
+          error:
+            "Agent binary is not bundled with this deployment. Build it with " +
+            "`dotnet publish agent/ScriptRunnerAgent.csproj -c Release -o agent/publish`, " +
+            "or set AGENT_INSTALLER_URL to a hosted installer ZIP.",
+        },
+        { status: 503 }
+      );
+    }
+
+    // The archive is assembled below, so this organization's own enrollment key
+    // is the one that ends up inside the downloaded installer.
     let enrollmentKey = keyParam;
 
     // If no plaintext key provided, look up or create an installer key
@@ -122,13 +203,6 @@ export async function GET(req: NextRequest) {
       enrollmentKey = rawKey;
     }
 
-    const reqHost = req.headers.get("x-forwarded-host") || req.headers.get("host") || "scriptrunner-dasboard.vercel.app";
-    const reqProto = req.headers.get("x-forwarded-proto") || (reqHost.includes("localhost") ? "http" : "https");
-    const appUrl = `${reqProto}://${reqHost}`;
-    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVoYmFkZm9wZm9sd3dvb3F6emJiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI2ODE1NDYsImV4cCI6MjEwODI1NzU0Nn0.3pEWvB4ulsAPt78COTjmqYFSgXWDP_7vbaR4KBu0MJ4";
-    const safeOrgSlug = (org?.slug || org?.name || "scriptrunner").replace(/[^a-zA-Z0-9_-]/g, "_");
-    const filename = `ScriptRunner-Installer-${safeOrgSlug}.zip`;
-
     // 1. Generate customized appsettings.json
     const appSettingsObj = {
       ScriptRunner: {
@@ -159,56 +233,7 @@ export async function GET(req: NextRequest) {
 
     const appSettingsJson = JSON.stringify(appSettingsObj, null, 2);
 
-    // 2. Locate agent executable
-    let exeBuffer: Buffer | null = null;
-    for (const exePath of POSSIBLE_EXE_PATHS) {
-      if (fsSync.existsSync(/*turbopackIgnore: true*/ exePath)) {
-        try {
-          exeBuffer = await fs.readFile(/*turbopackIgnore: true*/ exePath);
-          break;
-        } catch {}
-      }
-    }
-
-    // Serverless deployment: no publish output on disk. Serve the prebuilt
-    // bundle. Assembling here is not viable - fetching the 36 MB binary from
-    // Storage alone measured ~19 s and the 31 MB upload back failed.
-    if (!exeBuffer) {
-      try {
-        const { data: signed } = await service.storage
-          .from(PACKAGE_BUCKET)
-          .createSignedUrl(PREBUILT_BUNDLE, 3600, { download: filename });
-        if (signed?.signedUrl) {
-          return NextResponse.redirect(signed.signedUrl, 302);
-        }
-      } catch (prebuiltErr) {
-        console.error("Prebuilt installer bundle unavailable:", prebuiltErr);
-      }
-
-      // Last resort: assemble from the stored binary.
-      exeBuffer = await loadStoredExe(service);
-    }
-
-    if (!exeBuffer) {
-      // Redirect to a hosted installer when one is configured, and otherwise
-      // return JSON (never a broken download) that the dashboard renders as an
-      // error.
-      const hostedInstaller = process.env.AGENT_INSTALLER_URL;
-      if (hostedInstaller) {
-        return NextResponse.redirect(hostedInstaller, 302);
-      }
-      return NextResponse.json(
-        {
-          error:
-            "Agent binary is not bundled with this deployment. Build it with " +
-            "`dotnet publish agent/ScriptRunnerAgent.csproj -c Release -o agent/publish`, " +
-            "or set AGENT_INSTALLER_URL to a hosted installer ZIP.",
-        },
-        { status: 503 }
-      );
-    }
-
-    // 3. Locate install-service.ps1
+    // 2. Locate install-service.ps1
     let ps1Buffer: Buffer | null = null;
     for (const ps1Path of POSSIBLE_PS1_PATHS) {
       if (fsSync.existsSync(/*turbopackIgnore: true*/ ps1Path)) {
@@ -277,7 +302,7 @@ SECURITY NOTE:
           .from(PACKAGE_BUCKET)
           .createSignedUrl(bundlePath, 3600, { download: filename });
         if (signed?.signedUrl) {
-          return NextResponse.redirect(signed.signedUrl, 302);
+          return NextResponse.json({ url: signed.signedUrl, filename }, { headers: { "Cache-Control": "no-store" } });
         }
       } else {
         console.error("Installer bundle upload failed:", bundleError.message);
