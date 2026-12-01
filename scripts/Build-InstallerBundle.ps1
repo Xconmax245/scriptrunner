@@ -55,6 +55,11 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 
+# Windows PowerShell 5.1 negotiates TLS 1.0 by default, which Supabase rejects.
+# Without this, multi-megabyte uploads die mid-request with
+# "The underlying connection was closed: An unexpected error occurred on a send."
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
 function Import-EnvFile {
     param([string]$Path)
     if (-not (Test-Path $Path)) { return }
@@ -121,7 +126,24 @@ function Send-StorageObject {
         "x-upsert"    = "true"
     }
     $uri = "$baseUrl/storage/v1/object/$Bucket/$ObjectPath"
-    Invoke-RestMethod -Method Post -Uri $uri -Headers $uploadHeaders -InFile $File -ContentType $ContentType -TimeoutSec 900 | Out-Null
+
+    # A dropped connection on a multi-megabyte upload used to abort the whole
+    # release half-way through, leaving stale artifacts in Storage. Retry a few
+    # times before failing.
+    $lastError = $null
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            Invoke-RestMethod -Method Post -Uri $uri -Headers $uploadHeaders -InFile $File -ContentType $ContentType -TimeoutSec 900 | Out-Null
+            return
+        }
+        catch {
+            $lastError = $_
+            Write-Warning "upload attempt $attempt for $ObjectPath failed: $($_.Exception.Message)"
+            Start-Sleep -Seconds (3 * $attempt)
+        }
+    }
+
+    throw "Uploading $ObjectPath failed after 3 attempts: $($lastError.Exception.Message)"
 }
 
 $utf8 = New-Object System.Text.UTF8Encoding($false)

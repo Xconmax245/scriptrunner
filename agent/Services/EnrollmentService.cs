@@ -72,11 +72,13 @@ public sealed class EnrollmentService
         // A revoked device stays blocked until an administrator restores it, but
         // the check keeps running slowly so a restore takes effect without a
         // service restart on the endpoint.
-        if (_state == AgentAuthorizationState.Revoked)
+        // Revoked and suspended devices keep re-checking slowly so an
+        // administrator restore takes effect without restarting the service on
+        // every endpoint. Returning early forever left restored devices silent.
+        if (_state is AgentAuthorizationState.Revoked or AgentAuthorizationState.Suspended)
         {
             if (DateTimeOffset.UtcNow - _lastAttemptAt < TimeSpan.FromMinutes(5)) return false;
         }
-        if (_state == AgentAuthorizationState.Suspended) return false;
 
         if (_state != AgentAuthorizationState.Revoked &&
             DateTimeOffset.UtcNow - _lastAttemptAt < RetryInterval)

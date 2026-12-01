@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createClient } from "@/lib/supabase/client";
 import {
   Upload,
   CheckCircle2,
@@ -228,19 +229,69 @@ export function DirectDeploymentForm({
       return;
     }
 
+    if (!fileHash) {
+      setStatusMessage({ type: "error", text: "The installer checksum is still being calculated. Try again in a moment." });
+      return;
+    }
+
     setIsSubmitting(true);
     setStatusMessage(null);
 
-    const formData = new FormData();
-    formData.append("file", selectedFile);
-    formData.append("device_ids", JSON.stringify(selectedDeviceIds));
-    if (installArgs.trim()) formData.append("install_args", installArgs.trim());
-
     try {
-      const res = await fetch("/api/deployments/deploy", { method: "POST", body: formData });
+      // 1. Ask the server for a signed Storage URL. The installer is uploaded
+      // straight from the browser because serverless request bodies are capped
+      // at ~4.5 MB (HTTP 413 FUNCTION_PAYLOAD_TOO_LARGE), which is smaller than
+      // most real installers.
+      const targetRes = await fetch("/api/deployments/upload-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ file_name: selectedFile.name, size_bytes: selectedFile.size }),
+      });
+      const target = await targetRes.json().catch(() => null);
+      if (!targetRes.ok || !target?.storage_path || !target?.token) {
+        setStatusMessage({
+          type: "error",
+          text: target?.error || `Could not prepare the installer upload (HTTP ${targetRes.status}).`,
+        });
+        return;
+      }
+
+      // 2. Upload the binary directly to Storage.
+      const supabase = createClient();
+      const { error: uploadError } = await supabase.storage
+        .from(target.bucket || "packages")
+        .uploadToSignedUrl(target.storage_path, target.token, selectedFile, {
+          contentType: "application/octet-stream",
+          upsert: true,
+        });
+
+      if (uploadError) {
+        setStatusMessage({
+          type: "error",
+          text: `Installer upload failed: ${uploadError.message}`,
+        });
+        return;
+      }
+
+      // 3. Queue the deployment against the uploaded package.
+      const res = await fetch("/api/deployments/deploy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          storage_path: target.storage_path,
+          file_name: selectedFile.name,
+          file_size_bytes: selectedFile.size,
+          sha256: fileHash,
+          device_ids: selectedDeviceIds,
+          install_args: installArgs.trim() || undefined,
+        }),
+      });
       const data = await res.json().catch(() => null);
       if (!res.ok || data?.error) {
-        setStatusMessage({ type: "error", text: data?.error || "Deployment submission failed." });
+        setStatusMessage({
+          type: "error",
+          text: data?.error || `Deployment submission failed (HTTP ${res.status}).`,
+        });
         return;
       }
 
@@ -611,7 +662,13 @@ export function DirectDeploymentForm({
           </span>
           <button
             type="submit"
-            disabled={isSubmitting || !deploymentReady || !selectedFile || selectedDeviceIds.length === 0}
+            disabled={
+              isSubmitting ||
+              isComputingHash ||
+              !deploymentReady ||
+              !selectedFile ||
+              selectedDeviceIds.length === 0
+            }
             className="btn btn-primary"
             style={{ display: "inline-flex", alignItems: "center", gap: 7, padding: "9px 18px" }}
           >

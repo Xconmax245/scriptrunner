@@ -483,8 +483,17 @@ public sealed class SoftwareDeploymentExecutor
                 true);
         }
 
-        // Flush asynchronous output handlers before returning the text.
-        try { process.WaitForExit(); } catch { }
+        // Flush asynchronous output handlers before returning the text, but never
+        // block forever. A detached child process (installers commonly launch the
+        // installed app) can inherit the redirected stdout/stderr handles and keep
+        // the pipes open after the installer itself exited; an unbounded
+        // WaitForExit() then hangs this deployment loop permanently and no further
+        // deployment on the device is ever claimed.
+        var flush = Task.Run(() =>
+        {
+            try { process.WaitForExit(); } catch { }
+        });
+        await Task.WhenAny(flush, Task.Delay(TimeSpan.FromSeconds(3), CancellationToken.None));
 
         return (process.ExitCode, output.ToString(), false);
     }

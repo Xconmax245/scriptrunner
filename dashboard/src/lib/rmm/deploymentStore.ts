@@ -9,6 +9,20 @@ import { createServiceClient } from "@/lib/supabase/server";
 const execAsync = promisify(exec);
 const PACKAGE_BUCKET = process.env.PACKAGE_BUCKET || "packages";
 
+/** Bucket that holds installer binaries. */
+export const PACKAGE_BUCKET_NAME = PACKAGE_BUCKET;
+
+/**
+ * Installers are uploaded straight from the browser to Storage. Serverless
+ * request bodies are capped (Vercel rejects anything over ~4.5 MB with HTTP 413
+ * FUNCTION_PAYLOAD_TOO_LARGE), so routing the binary through an API route made
+ * every real-world installer fail to deploy.
+ */
+export function isSupportedInstallerFile(fileName: string): boolean {
+  const ext = path.extname(fileName || "").toLowerCase();
+  return ext === ".msi" || ext === ".exe";
+}
+
 export type DeploymentState =
   | "queued"
   | "waiting_for_device"
@@ -181,11 +195,7 @@ export interface PublishPackageOptions {
   adminUserId?: string;
 }
 
-export async function storePackageFile(
-  fileBuffer: Buffer,
-  originalFilename: string,
-  options: PublishPackageOptions = {}
-): Promise<{
+export interface StoredPackage {
   packageId: string;
   packageVersionId: string;
   packageName: string;
@@ -198,7 +208,78 @@ export async function storePackageFile(
   uninstallArgs?: string;
   detectionRule: DetectionRule;
   requiresReboot: boolean;
-}> {
+}
+
+/**
+ * Creates the signed Storage upload URL the browser posts the installer to.
+ * The path is scoped to the caller's organization so a deployment can never
+ * reference another tenant's object.
+ */
+export async function createPackageUploadTarget(
+  originalFilename: string,
+  organizationId: string
+): Promise<{ bucket: string; storagePath: string; token: string; signedUrl: string }> {
+  const supabase = createServiceClient();
+  const safeFilename = path.basename(originalFilename).replace(/[^a-zA-Z0-9._-]/g, "_");
+  // A per-upload folder keeps two uploads of the same filename from
+  // overwriting each other.
+  const storagePath = `${organizationId}/deployments/${crypto.randomUUID()}/${safeFilename}`;
+
+  const { data, error } = await supabase.storage
+    .from(PACKAGE_BUCKET)
+    .createSignedUploadUrl(storagePath, { upsert: true });
+
+  if (error || !data) {
+    throw new Error(`Could not prepare the installer upload: ${error?.message || "unknown error"}`);
+  }
+
+  return { bucket: PACKAGE_BUCKET, storagePath, token: data.token, signedUrl: data.signedUrl };
+}
+
+/**
+ * Verifies that the browser's direct Storage upload actually landed before any
+ * package record or deployment job is created.
+ */
+export async function assertUploadedPackage(
+  storagePath: string,
+  organizationId: string,
+  fileSizeBytes: number
+): Promise<void> {
+  if (!storagePath.startsWith(`${organizationId}/`)) {
+    throw new Error("The installer upload does not belong to this organization.");
+  }
+
+  const slash = storagePath.lastIndexOf("/");
+  const folder = storagePath.slice(0, slash);
+  const name = storagePath.slice(slash + 1);
+  const supabase = createServiceClient();
+
+  const { data, error } = await supabase.storage
+    .from(PACKAGE_BUCKET)
+    .list(folder, { search: name, limit: 100 });
+
+  if (error) {
+    throw new Error(`Could not verify the uploaded installer: ${error.message}`);
+  }
+
+  const object = (data ?? []).find((entry) => entry.name === name);
+  if (!object) {
+    throw new Error("The installer upload did not complete. Please choose the file again.");
+  }
+
+  const uploadedSize = Number((object.metadata as { size?: number } | null)?.size ?? 0);
+  if (uploadedSize > 0 && fileSizeBytes > 0 && uploadedSize !== fileSizeBytes) {
+    throw new Error(
+      `The uploaded installer is incomplete (${uploadedSize} of ${fileSizeBytes} bytes). Please upload it again.`
+    );
+  }
+}
+
+export async function storePackageFile(
+  fileBuffer: Buffer,
+  originalFilename: string,
+  options: PublishPackageOptions = {}
+): Promise<StoredPackage> {
   const sha256 = crypto.createHash("sha256").update(fileBuffer).digest("hex");
   const ext = path.extname(originalFilename).toLowerCase();
   const format: "msi" | "exe" | "msix" | "zip" =
@@ -286,39 +367,24 @@ export async function storePackageFile(
   }
 
   // 3. Upsert software_package_versions record (auto-approved for admin uploads)
-  const { data: versionRow, error: verErr } = await supabase
-    .from("software_package_versions")
-    .upsert(
-      {
-        package_id: packageId,
-        organization_id: orgId,
-        version: finalVersion,
-        package_format: format,
-        storage_path: storagePath,
-        sha256,
-        file_size_bytes: fileBuffer.length,
-        install_args: finalInstallArgs,
-        uninstall_args: options.uninstallArgs || (format === "msi" ? "/qn /norestart" : undefined),
-        detection_rules: finalDetectionRule,
-        requires_reboot: options.requiresReboot || false,
-        approval_status: "approved",
-        approved_at: new Date().toISOString(),
-        approved_by: options.adminUserId || null,
-        published_at: new Date().toISOString(),
-        created_by: options.adminUserId || null,
-      },
-      { onConflict: "package_id,version" }
-    )
-    .select("id")
-    .single();
-
-  if (verErr || !versionRow) {
-    throw new Error(`Failed to create package version record: ${verErr?.message || "Unknown error"}`);
-  }
+  const packageVersionId = await writePackageVersion({
+    packageId,
+    organizationId: orgId,
+    version: finalVersion,
+    format,
+    storagePath,
+    sha256,
+    fileSizeBytes: fileBuffer.length,
+    installArgs: finalInstallArgs,
+    uninstallArgs: options.uninstallArgs,
+    detectionRule: finalDetectionRule,
+    requiresReboot: options.requiresReboot || false,
+    adminUserId: options.adminUserId,
+  });
 
   return {
     packageId,
-    packageVersionId: versionRow.id,
+    packageVersionId,
     packageName: finalName,
     packageFormat: format,
     version: finalVersion,
@@ -330,6 +396,133 @@ export async function storePackageFile(
     detectionRule: finalDetectionRule,
     requiresReboot: options.requiresReboot || false,
   };
+}
+
+/**
+ * Registers a package version for a binary the browser already uploaded to
+ * Storage, so the installer never travels through a size-capped API route.
+ */
+export async function storePackageFromStorage(
+  upload: {
+    storagePath: string;
+    originalFilename: string;
+    fileSizeBytes: number;
+    sha256: string;
+  },
+  options: PublishPackageOptions = {}
+): Promise<StoredPackage> {
+  const ext = path.extname(upload.originalFilename).toLowerCase();
+  const format: "msi" | "exe" =
+    ext === ".msi" ? "msi" : "exe";
+
+  const baseNameWithoutExt = path.basename(upload.originalFilename, ext);
+  const finalName = options.name?.trim() || baseNameWithoutExt || "Software Package";
+  const finalVersion = options.version?.trim() || "1.0.0";
+  const finalInstallArgs = options.installArgs?.trim() || (format === "msi" ? "/qn /norestart" : "");
+  // The binary is not inspected server-side on this path (it can be large); a
+  // zero installer exit code is the generic verification signal for both MSI
+  // and EXE packages.
+  const finalDetectionRule: DetectionRule = options.detectionRule || { type: "installer_exit_code" };
+
+  const supabase = createServiceClient();
+  const orgId = options.organizationId || "00000000-0000-0000-0000-000000000001";
+
+  const { data: pkgRow, error: pkgErr } = await supabase
+    .from("software_packages")
+    .upsert(
+      {
+        organization_id: orgId,
+        name: finalName,
+        description: `Package for ${finalName}`,
+        created_by: options.adminUserId || null,
+      },
+      { onConflict: "organization_id,name" }
+    )
+    .select("id")
+    .single();
+
+  if (pkgErr || !pkgRow) {
+    throw new Error(`Failed to create package record: ${pkgErr?.message || "Unknown error"}`);
+  }
+
+  const packageVersionId = await writePackageVersion({
+    packageId: pkgRow.id,
+    organizationId: orgId,
+    version: finalVersion,
+    format,
+    storagePath: upload.storagePath,
+    sha256: upload.sha256,
+    fileSizeBytes: upload.fileSizeBytes,
+    installArgs: finalInstallArgs,
+    uninstallArgs: options.uninstallArgs,
+    detectionRule: finalDetectionRule,
+    requiresReboot: options.requiresReboot || false,
+    adminUserId: options.adminUserId,
+  });
+
+  return {
+    packageId: pkgRow.id,
+    packageVersionId,
+    packageName: finalName,
+    packageFormat: format,
+    version: finalVersion,
+    fileSizeBytes: upload.fileSizeBytes,
+    sha256: upload.sha256,
+    storagePath: upload.storagePath,
+    installArgs: finalInstallArgs,
+    uninstallArgs: options.uninstallArgs || (format === "msi" ? "/qn /norestart" : undefined),
+    detectionRule: finalDetectionRule,
+    requiresReboot: options.requiresReboot || false,
+  };
+}
+
+async function writePackageVersion(record: {
+  packageId: string;
+  organizationId: string;
+  version: string;
+  format: "msi" | "exe" | "msix" | "zip";
+  storagePath: string;
+  sha256: string;
+  fileSizeBytes: number;
+  installArgs: string;
+  uninstallArgs?: string;
+  detectionRule: DetectionRule;
+  requiresReboot: boolean;
+  adminUserId?: string;
+}): Promise<string> {
+  const supabase = createServiceClient();
+  const { data: versionRow, error: verErr } = await supabase
+    .from("software_package_versions")
+    .upsert(
+      {
+        package_id: record.packageId,
+        organization_id: record.organizationId,
+        version: record.version,
+        package_format: record.format,
+        storage_path: record.storagePath,
+        sha256: record.sha256,
+        file_size_bytes: record.fileSizeBytes,
+        install_args: record.installArgs,
+        uninstall_args:
+          record.uninstallArgs || (record.format === "msi" ? "/qn /norestart" : undefined),
+        detection_rules: record.detectionRule,
+        requires_reboot: record.requiresReboot,
+        approval_status: "approved",
+        approved_at: new Date().toISOString(),
+        approved_by: record.adminUserId || null,
+        published_at: new Date().toISOString(),
+        created_by: record.adminUserId || null,
+      },
+      { onConflict: "package_id,version" }
+    )
+    .select("id")
+    .single();
+
+  if (verErr || !versionRow) {
+    throw new Error(`Failed to create package version record: ${verErr?.message || "Unknown error"}`);
+  }
+
+  return versionRow.id;
 }
 
 export async function createDeployments(
@@ -361,8 +554,12 @@ export async function createDeployments(
     device_id: target.deviceId,
     package_version_id: versionId,
     operation: "install" as const,
-    // Offline endpoints keep the job until their agent reconnects and claims it.
-    state: (target.isOnline === false ? "waiting_for_device" : "queued") as "waiting_for_device" | "queued",
+    // Always 'queued': the deployment_state enum has no 'waiting_for_device'
+    // value, so inserting that state failed the whole request. A queued job is
+    // claimed by the agent on its next poll, which means an offline endpoint
+    // installs as soon as it reconnects (typically within seconds) and an
+    // online endpoint is picked up immediately.
+    state: "queued" as const,
     progress: 0,
     attempts: 0,
     max_attempts: 2,
