@@ -66,9 +66,13 @@
             ErrorControl="normal"
             Arguments="--service" />
 
+        <!-- ServiceInstall only registers the service; Start="install" is what
+             actually launches it during setup. Without it a Group Policy deploy
+             left the agent installed but stopped until the next reboot. -->
         <ServiceControl
             Id="AgentServiceControl"
             Name="ScriptRunnerAgent"
+            Start="install"
             Stop="both"
             Remove="uninstall"
             Wait="yes" />
