@@ -1,29 +1,29 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,300;0,14..32,400;0,14..32,500;0,14..32,600;0,14..32,700;0,14..32,800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
 @import "tailwindcss";
 
-/* Design Tokens — Hacker Green & Black */
+/* Design Tokens — Clean Hacker Green & Black */
 :root {
-  --bg-base:        #020403;
-  --bg-surface:     #050a07;
-  --bg-elevated:    #08100b;
-  --bg-overlay:     #0c1811;
-  --bg-hover:       #112218;
-  --bg-active:      #162d20;
+  --bg-base:        #050706;
+  --bg-surface:     #0a0d0b;
+  --bg-elevated:    #101412;
+  --bg-overlay:     #151b17;
+  --bg-hover:       #1b231e;
+  --bg-active:      #222c26;
 
-  --border-subtle:  rgba(0, 255, 102, 0.08);
-  --border-default: rgba(0, 255, 102, 0.16);
-  --border-strong:  rgba(0, 255, 102, 0.32);
-  --border-focus:   rgba(0, 255, 102, 0.65);
+  --border-subtle:  rgba(16, 185, 129, 0.08);
+  --border-default: rgba(16, 185, 129, 0.16);
+  --border-strong:  rgba(16, 185, 129, 0.30);
+  --border-focus:   rgba(16, 185, 129, 0.55);
 
-  --text-primary:   #d9ffe6;
-  --text-secondary: rgba(167, 243, 208, 0.72);
-  --text-tertiary:  rgba(110, 231, 183, 0.45);
-  --text-disabled:  rgba(110, 231, 183, 0.24);
+  --text-primary:   #f0fdf4;
+  --text-secondary: rgba(220, 252, 231, 0.68);
+  --text-tertiary:  rgba(167, 243, 208, 0.42);
+  --text-disabled:  rgba(167, 243, 208, 0.22);
 
-  --status-online:  #00ff66;
-  --status-offline: rgba(110, 231, 183, 0.28);
-  --status-warning: #facc15;
-  --status-error:   #ff4d4d;
+  --status-online:  #10b981;
+  --status-offline: rgba(167, 243, 208, 0.28);
+  --status-warning: #f59e0b;
+  --status-error:   #ef4444;
 
   --radius-sm:   6px;
   --radius-md:   10px;
@@ -54,19 +54,19 @@ html {
 }
 
 body {
-  font-family: 'JetBrains Mono', 'Inter', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   background-color: var(--bg-base);
   color: var(--text-primary);
   min-height: 100vh;
-  font-size: 13.5px;
+  font-size: 14px;
   line-height: 1.5;
 }
 
 /* Scrollbar */
 ::-webkit-scrollbar { width: 5px; height: 5px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: rgba(0, 255, 102, 0.18); border-radius: var(--radius-full); }
-::-webkit-scrollbar-thumb:hover { background: rgba(0, 255, 102, 0.35); }
+::-webkit-scrollbar-thumb { background: rgba(16, 185, 129, 0.18); border-radius: var(--radius-full); }
+::-webkit-scrollbar-thumb:hover { background: rgba(16, 185, 129, 0.34); }
 
 /* Card */
 .card {
@@ -83,17 +83,17 @@ body {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: linear-gradient(135deg, rgba(0, 255, 102, 0.035) 0%, transparent 60%);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.03) 0%, transparent 60%);
   pointer-events: none;
 }
 
 .card-hover:hover {
   border-color: var(--border-strong);
-  box-shadow: 0 0 20px rgba(0, 255, 102, 0.08), var(--shadow-md);
+  box-shadow: 0 0 18px rgba(16, 185, 129, 0.06), var(--shadow-md);
 }
 
 .card-glass {
-  background: rgba(5, 10, 7, 0.82);
+  background: rgba(10, 13, 11, 0.80);
   backdrop-filter: blur(20px) saturate(180%);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
 }
