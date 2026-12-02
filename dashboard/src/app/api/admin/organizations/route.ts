@@ -96,25 +96,42 @@ export async function POST(req: NextRequest) {
       });
 
       let provisionedUser: { id: string; email: string } | null = null;
-      if (owner_email && owner_password) {
+      if (owner_email) {
         const cleanEmail = String(owner_email).trim().toLowerCase();
+        let targetUserId: string | null = null;
+
         const { data: createdUser, error: userErr } = await service.auth.admin.createUser({
           email: cleanEmail,
           password: String(owner_password),
           email_confirm: true,
         });
-        if (userErr || !createdUser?.user) {
+
+        if (createdUser?.user) {
+          targetUserId = createdUser.user.id;
+        } else if (userErr?.message?.toLowerCase().includes("already")) {
+          const { data: listed } = await service.auth.admin.listUsers({ perPage: 1000 });
+          const existing = listed?.users?.find((u) => u.email?.toLowerCase() === cleanEmail);
+          if (existing) {
+            targetUserId = existing.id;
+          }
+        }
+
+        if (!targetUserId) {
           return NextResponse.json(
             { error: `Organization created, but client login failed: ${userErr?.message || "Unknown error"}` },
             { status: 400 }
           );
         }
-        await service.from("organization_members").insert({
-          organization_id: org.id,
-          user_id: createdUser.user.id,
-          role: "owner",
-        });
-        provisionedUser = { id: createdUser.user.id, email: cleanEmail };
+
+        await service.from("organization_members").upsert(
+          {
+            organization_id: org.id,
+            user_id: targetUserId,
+            role: "owner",
+          },
+          { onConflict: "organization_id,user_id" }
+        );
+        provisionedUser = { id: targetUserId, email: cleanEmail };
       }
 
       // Audit event

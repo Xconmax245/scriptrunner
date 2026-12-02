@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -66,6 +66,10 @@ interface Props {
 export function AdminOverviewClient({ orgs: initialOrgs, endpoints, auditEvents, stats }: Props) {
   const router = useRouter();
   const [orgs, setOrgs] = useState(initialOrgs);
+
+  useEffect(() => {
+    setOrgs(initialOrgs);
+  }, [initialOrgs]);
   const [showCreate, setShowCreate] = useState(false);
 
   // Quick provisioning form state
@@ -114,6 +118,22 @@ export function AdminOverviewClient({ orgs: initialOrgs, endpoints, auditEvents,
       if (!res.ok) {
         setFeedback({ type: "err", text: payload.error || "Failed to provision tenant." });
         return;
+      }
+      if (payload.organization) {
+        setOrgs((prev) => [
+          {
+            id: payload.organization.id,
+            name: payload.organization.name,
+            slug: payload.organization.slug,
+            status: "active",
+            created_at: new Date().toISOString(),
+            planName: planSlug.charAt(0).toUpperCase() + planSlug.slice(1),
+            deviceLimit: Number(deviceLimit) || 50,
+            enrolledCount: 0,
+            onlineCount: 0,
+          },
+          ...prev,
+        ]);
       }
       if (payload.client_user) {
         setProvisionedCreds({
@@ -315,6 +335,8 @@ export function AdminOverviewClient({ orgs: initialOrgs, endpoints, auditEvents,
               <label className="label">Client Login Email (optional)</label>
               <input
                 type="email"
+                name="client_owner_email"
+                autoComplete="off"
                 className="input"
                 placeholder="client@company.com"
                 value={ownerEmail}
@@ -325,6 +347,8 @@ export function AdminOverviewClient({ orgs: initialOrgs, endpoints, auditEvents,
               <label className="label">Client Password (min 8 chars)</label>
               <input
                 type="password"
+                name="client_owner_password"
+                autoComplete="new-password"
                 minLength={8}
                 className="input"
                 placeholder="••••••••"
