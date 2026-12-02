@@ -241,36 +241,73 @@ Type any PowerShell cmdlet, batch command, or executable. Press Tab for completi
           background: "var(--bg-elevated)",
         }}
       >
-        {/* Device selector */}
-        <div style={{ display: "flex", alignItems: "center", gap: 10, position: "relative" }}>
-          <div
+        {/* Device selector & session metadata */}
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: 8,
+            position: "relative",
+            minWidth: 0,
+          }}
+        >
+          <button
+            type="button"
             style={{
               display: "flex",
               alignItems: "center",
               gap: 8,
               cursor: devices.length > 1 ? "pointer" : "default",
-              padding: "4px 8px",
-              borderRadius: 6,
+              padding: "5px 10px",
+              borderRadius: 8,
               background: "var(--bg-overlay)",
-              border: "1px solid var(--border-subtle)",
+              border: "1px solid var(--border-default)",
+              color: "var(--text-primary)",
             }}
             onClick={() => devices.length > 1 && setDeviceDropdownOpen(!deviceDropdownOpen)}
           >
-            <Laptop style={{ width: 14, height: 14, color: "var(--text-secondary)" }} />
-            <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary)", fontFamily: "monospace" }}>
+            <Laptop style={{ width: 14, height: 14, color: "var(--status-online)", flexShrink: 0 }} />
+            <span
+              style={{
+                fontSize: 13,
+                fontWeight: 600,
+                color: "var(--text-primary)",
+                fontFamily: "'JetBrains Mono', monospace",
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                maxWidth: 180,
+              }}
+            >
               {hostname}
             </span>
             <span
               style={{
-                width: 7,
-                height: 7,
-                borderRadius: "50%",
-                background: "var(--status-online)",
-                boxShadow: "0 0 8px rgba(52,211,153,0.5)",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 5,
+                fontSize: 10.5,
+                fontWeight: 600,
+                padding: "1px 6px",
+                borderRadius: 9999,
+                background: selectedDevice?.isOnline ? "rgba(16,185,129,0.12)" : "rgba(255,255,255,0.06)",
+                color: selectedDevice?.isOnline ? "var(--status-online)" : "var(--text-tertiary)",
+                border: `1px solid ${selectedDevice?.isOnline ? "rgba(16,185,129,0.3)" : "var(--border-subtle)"}`,
               }}
-            />
+            >
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: "50%",
+                  background: selectedDevice?.isOnline ? "var(--status-online)" : "var(--status-offline)",
+                }}
+              />
+              {selectedDevice?.isOnline ? "Online" : "Offline"}
+            </span>
             {devices.length > 1 && <ChevronDown style={{ width: 12, height: 12, color: "var(--text-tertiary)" }} />}
-          </div>
+          </button>
 
           {/* Dropdown for device selection if multiple devices */}
           {deviceDropdownOpen && devices.length > 1 && (
@@ -316,7 +353,7 @@ Type any PowerShell cmdlet, batch command, or executable. Press Tab for completi
                       width: 6,
                       height: 6,
                       borderRadius: "50%",
-                      background: d.isOnline !== false ? "var(--status-online)" : "var(--status-offline)",
+                      background: d.isOnline ? "var(--status-online)" : "var(--status-offline)",
                     }}
                   />
                 </button>
@@ -324,9 +361,14 @@ Type any PowerShell cmdlet, batch command, or executable. Press Tab for completi
             </div>
           )}
 
-          <span style={{ fontSize: 11, color: "var(--text-tertiary)" }}>
-            Privileges: <strong style={{ color: "var(--text-primary)" }}>SYSTEM</strong> &middot; Protocol: <strong>RPC</strong>
-          </span>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+            <span className="badge badge-default" style={{ fontSize: 10.5 }}>
+              Privileges: <strong style={{ color: "var(--text-primary)", marginLeft: 3 }}>SYSTEM</strong>
+            </span>
+            <span className="badge badge-default" style={{ fontSize: 10.5 }}>
+              Protocol: <strong style={{ color: "var(--status-online)", marginLeft: 3 }}>RPC</strong>
+            </span>
+          </div>
         </div>
 
         {/* Action icons */}
