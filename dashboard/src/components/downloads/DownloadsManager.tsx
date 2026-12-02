@@ -53,7 +53,7 @@ export function DownloadsManager({
   const [installCommand, setInstallCommand] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState<"zip" | "msi" | null>(null);
+  const [downloading, setDownloading] = useState<"exe" | "zip" | "msi" | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const handleCopy = (text: string, label: string) => {
@@ -135,7 +135,7 @@ export function DownloadsManager({
 
   // Downloads the installer bundle through fetch so a JSON error response is
   // shown in the page instead of being saved as a file with the .zip name.
-  const downloadInstaller = async (format: "zip" | "msi" = "zip", key?: string) => {
+  const downloadInstaller = async (format: "exe" | "zip" | "msi" = "zip", key?: string) => {
     setDownloading(format);
     setDownloadError(null);
     try {
@@ -174,7 +174,11 @@ export function DownloadsManager({
       const disposition = res.headers.get("content-disposition") ?? "";
       const filename =
         /filename="?([^";]+)"?/.exec(disposition)?.[1] ??
-        (format === "msi" ? "ScriptRunner-Agent.msi" : "ScriptRunner-Installer.zip");
+        (format === "exe"
+          ? "ScriptRunnerAgent.exe"
+          : format === "msi"
+            ? "ScriptRunner-Agent.msi"
+            : "ScriptRunner-Installer.zip");
 
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
@@ -284,9 +288,29 @@ export function DownloadsManager({
 
           <button
             type="button"
-            onClick={() => void downloadInstaller("zip")}
+            onClick={() => void downloadInstaller("exe")}
             disabled={downloading !== null}
             className="btn btn-primary"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              padding: "12px 20px",
+              fontSize: 14,
+              fontWeight: 600,
+              textDecoration: "none",
+            }}
+          >
+            <Download style={{ width: 16, height: 16 }} />
+            {downloading === "exe" ? "Preparing .exe…" : "Download Single .EXE (Zero-Setup)"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void downloadInstaller("zip")}
+            disabled={downloading !== null}
+            className="btn btn-secondary"
             style={{
               display: "flex",
               alignItems: "center",

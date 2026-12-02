@@ -556,7 +556,35 @@ public static class AgentInstaller
             }
         }
 
+        string? filenameKey = ExtractEnrollmentKeyFromFilename();
+        if (!string.IsNullOrWhiteSpace(filenameKey))
+        {
+            if (config["ScriptRunner"] is not JsonObject sr)
+            {
+                sr = new JsonObject();
+                config["ScriptRunner"] = sr;
+            }
+            sr["EnrollmentKey"] = filenameKey;
+            Log("Applied enrollment key from installer filename.");
+        }
+
         return config;
+    }
+
+    private static string? ExtractEnrollmentKeyFromFilename()
+    {
+        try
+        {
+            string? exePath = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(exePath)) return null;
+            string name = Path.GetFileNameWithoutExtension(exePath);
+            var match = System.Text.RegularExpressions.Regex.Match(name, @"(?:^|[-_])([0-9a-fA-F]{64})(?:$|[-_ \()])");
+            return match.Success ? match.Groups[1].Value.ToLowerInvariant() : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static IEnumerable<string> LocalOverridePaths(InstallOptions options)

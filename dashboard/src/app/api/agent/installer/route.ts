@@ -99,6 +99,76 @@ export async function GET(req: NextRequest) {
     const safeOrgSlug = (org?.slug || org?.name || "scriptrunner").replace(/[^a-zA-Z0-9_-]/g, "_");
     const filename = `ScriptRunner-Installer-${safeOrgSlug}.zip`;
 
+    if (format === "exe") {
+      let enrollmentKey = keyParam;
+      if (!enrollmentKey) {
+        const generated = crypto.randomBytes(32).toString("hex");
+        const keyHash = crypto.createHash("sha256").update(generated, "utf8").digest("hex");
+        const keyPrefix = generated.substring(0, 8);
+        const { error: keyErr } = await service.from("organization_enrollment_keys").insert({
+          organization_id: admin.organizationId,
+          name: `Single EXE (${new Date().toISOString().slice(0, 10)})`,
+          key_hash: keyHash,
+          key_prefix: keyPrefix,
+          created_by: admin.userId,
+        });
+        if (keyErr) {
+          console.error("Failed to create enrollment key for exe:", keyErr.message);
+          return NextResponse.json({ error: "Failed to provision enrollment key" }, { status: 500 });
+        }
+        enrollmentKey = generated;
+      }
+
+      const exeFilename = `ScriptRunnerAgent-${enrollmentKey}.exe`;
+
+      // Prefer local binary if present (self-hosted / dev)
+      for (const exePath of POSSIBLE_EXE_PATHS) {
+        if (fsSync.existsSync(/*turbopackIgnore: true*/ exePath)) {
+          try {
+            const buf = await fs.readFile(/*turbopackIgnore: true*/ exePath);
+            return new NextResponse(new Uint8Array(buf), {
+              status: 200,
+              headers: {
+                "Content-Type": "application/vnd.microsoft.portable-executable",
+                "Content-Disposition": `attachment; filename="${exeFilename}"`,
+                "Cache-Control": "no-store",
+              },
+            });
+          } catch {}
+        }
+      }
+
+      // Production: signed URL for uncompressed STORED_EXE preserves filename & Authenticode signature
+      try {
+        const { data: signed } = await service.storage
+          .from(PACKAGE_BUCKET)
+          .createSignedUrl(STORED_EXE, 3600, { download: exeFilename });
+        if (signed?.signedUrl) {
+          return NextResponse.json(
+            { url: signed.signedUrl, filename: exeFilename },
+            { headers: { "Cache-Control": "no-store" } }
+          );
+        }
+      } catch {}
+
+      const storedBuf = await loadStoredExe(service);
+      if (storedBuf) {
+        return new NextResponse(new Uint8Array(storedBuf), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/vnd.microsoft.portable-executable",
+            "Content-Disposition": `attachment; filename="${exeFilename}"`,
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+
+      return NextResponse.json(
+        { error: "Agent executable is not uploaded to storage yet." },
+        { status: 404 }
+      );
+    }
+
     if (format === "msi") {
       const msiFilename = `ScriptRunner-Agent-${safeOrgSlug}.msi`;
       try {
