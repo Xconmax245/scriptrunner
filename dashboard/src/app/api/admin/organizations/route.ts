@@ -38,9 +38,12 @@ export async function POST(req: NextRequest) {
     const service = createServiceClient();
 
     if (action === "create") {
-      const { name, slug, plan_slug = "pro", device_limit } = body;
+      const { name, slug, plan_slug = "pro", device_limit, owner_email, owner_password } = body;
       if (!name || !slug) {
         return NextResponse.json({ error: "Organization name and slug are required" }, { status: 400 });
+      }
+      if (owner_email && (!owner_password || String(owner_password).length < 8)) {
+        return NextResponse.json({ error: "Client password must be at least 8 characters" }, { status: 400 });
       }
 
       // Check plan
@@ -92,6 +95,28 @@ export async function POST(req: NextRequest) {
         role: "owner",
       });
 
+      let provisionedUser: { id: string; email: string } | null = null;
+      if (owner_email && owner_password) {
+        const cleanEmail = String(owner_email).trim().toLowerCase();
+        const { data: createdUser, error: userErr } = await service.auth.admin.createUser({
+          email: cleanEmail,
+          password: String(owner_password),
+          email_confirm: true,
+        });
+        if (userErr || !createdUser?.user) {
+          return NextResponse.json(
+            { error: `Organization created, but client login failed: ${userErr?.message || "Unknown error"}` },
+            { status: 400 }
+          );
+        }
+        await service.from("organization_members").insert({
+          organization_id: org.id,
+          user_id: createdUser.user.id,
+          role: "owner",
+        });
+        provisionedUser = { id: createdUser.user.id, email: cleanEmail };
+      }
+
       // Audit event
       await service.from("audit_events").insert({
         organization_id: org.id,
@@ -100,10 +125,19 @@ export async function POST(req: NextRequest) {
         action: "organization.created",
         target_type: "organization",
         target_id: org.id,
-        metadata: { name: org.name, slug: org.slug, plan: plan_slug, device_limit: finalLimit },
+        metadata: {
+          name: org.name,
+          slug: org.slug,
+          plan: plan_slug,
+          device_limit: finalLimit,
+          client_email: provisionedUser?.email ?? null,
+        },
       });
 
-      return NextResponse.json({ success: true, organization: org }, { status: 201 });
+      return NextResponse.json(
+        { success: true, organization: org, client_user: provisionedUser },
+        { status: 201 }
+      );
     }
 
     if (action === "update_status") {
