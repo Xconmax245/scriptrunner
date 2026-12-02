@@ -239,6 +239,8 @@ Type any PowerShell cmdlet, batch command, or executable. Press Tab for completi
           justifyContent: "space-between",
           gap: 10,
           background: "var(--bg-elevated)",
+          overflow: "visible",
+          zIndex: 30,
         }}
       >
         {/* Device selector & session metadata */}
