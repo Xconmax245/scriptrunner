@@ -92,7 +92,7 @@ export async function GET(req: NextRequest) {
       .eq("id", admin.organizationId)
       .single();
 
-    const reqHost = req.headers.get("x-forwarded-host") || req.headers.get("host") || "scriptrunner-dasboard.vercel.app";
+    const reqHost = req.headers.get("x-forwarded-host") || req.headers.get("host") || "www.feargodooormm.xyz";
     const reqProto = req.headers.get("x-forwarded-proto") || (reqHost.includes("localhost") ? "http" : "https");
     const appUrl = `${reqProto}://${reqHost}`;
     const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVoYmFkZm9wZm9sd3dvb3F6emJiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI2ODE1NDYsImV4cCI6MjEwODI1NzU0Nn0.3pEWvB4ulsAPt78COTjmqYFSgXWDP_7vbaR4KBu0MJ4";

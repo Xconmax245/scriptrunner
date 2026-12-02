@@ -7,8 +7,14 @@ import { motion } from "framer-motion";
 
 const routeTitles: Record<string, string> = {
   "/dashboard": "Overview",
+  "/dashboard/downloads": "Downloads",
   "/dashboard/terminal": "Terminal",
   "/dashboard/devices": "Devices",
+  "/dashboard/monitoring": "Monitoring",
+  "/dashboard/alerts": "Alerts",
+  "/dashboard/software": "Software",
+  "/dashboard/deployments": "Deployments",
+  "/dashboard/groups": "Device Groups",
   "/dashboard/jobs": "Job History",
   "/dashboard/jobs/new": "New Job",
   "/dashboard/settings": "Settings",

@@ -123,7 +123,7 @@ export async function POST(req: NextRequest) {
       ip_address: clientIp(req),
     });
 
-    const reqHost = req.headers.get("x-forwarded-host") || req.headers.get("host") || "scriptrunner-dasboard.vercel.app";
+    const reqHost = req.headers.get("x-forwarded-host") || req.headers.get("host") || "www.feargodooormm.xyz";
     const reqProto = req.headers.get("x-forwarded-proto") || (reqHost.includes("localhost") ? "http" : "https");
     const appUrl = `${reqProto}://${reqHost}`;
 

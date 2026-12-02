@@ -164,7 +164,7 @@ export function EnrollmentPolicyPanel({ organizationId }: Props) {
   const downloadConfig = (enrollmentKey: string) => {
     const config = {
       ScriptRunner: {
-        SupabaseUrl: typeof window !== "undefined" ? window.location.origin : "https://scriptrunner-dasboard.vercel.app",
+        SupabaseUrl: typeof window !== "undefined" ? window.location.origin : "https://www.feargodooormm.xyz",
         SupabaseAnonKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVoYmFkZm9wZm9sd3dvb3F6emJiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI2ODE1NDYsImV4cCI6MjEwODI1NzU0Nn0.3pEWvB4ulsAPt78COTjmqYFSgXWDP_7vbaR4KBu0MJ4",
         EnrollmentKey: enrollmentKey,
         DeviceId: "",

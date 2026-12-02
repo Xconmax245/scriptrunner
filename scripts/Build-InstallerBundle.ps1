@@ -58,7 +58,7 @@
 [CmdletBinding()]
 param(
     [string]$OrgSlug,
-    [string]$AppUrl = "https://scriptrunner-dasboard.vercel.app",
+    [string]$AppUrl = "https://www.feargodooormm.xyz",
     [int]$ExpiryDays = 90,
     [int]$MaxEnrollments = 50,
     [string]$Bucket = "packages",

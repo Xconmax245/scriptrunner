@@ -41,6 +41,8 @@ export function OrganizationsManager({ initialOrgs }: Props) {
   const [newSlug, setNewSlug] = useState("");
   const [newPlan, setNewPlan] = useState("pro");
   const [newLimit, setNewLimit] = useState(50);
+  const [ownerEmail, setOwnerEmail] = useState("");
+  const [ownerPassword, setOwnerPassword] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
@@ -69,6 +71,8 @@ export function OrganizationsManager({ initialOrgs }: Props) {
           slug: newSlug.trim().toLowerCase(),
           plan_slug: newPlan,
           device_limit: newLimit,
+          owner_email: ownerEmail.trim() || undefined,
+          owner_password: ownerPassword || undefined,
         }),
       });
 
@@ -389,6 +393,37 @@ export function OrganizationsManager({ initialOrgs }: Props) {
                     className="input"
                     value={newLimit}
                     onChange={(e) => setNewLimit(Number(e.target.value))}
+                    style={{ width: "100%" }}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600, display: "block", marginBottom: 4 }}>
+                    Client Login Email (optional)
+                  </label>
+                  <input
+                    type="email"
+                    className="input"
+                    placeholder="client@company.com"
+                    value={ownerEmail}
+                    onChange={(e) => setOwnerEmail(e.target.value)}
+                    style={{ width: "100%" }}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600, display: "block", marginBottom: 4 }}>
+                    Client Password (min 8 chars)
+                  </label>
+                  <input
+                    type="password"
+                    minLength={8}
+                    className="input"
+                    placeholder="••••••••"
+                    value={ownerPassword}
+                    onChange={(e) => setOwnerPassword(e.target.value)}
                     style={{ width: "100%" }}
                   />
                 </div>

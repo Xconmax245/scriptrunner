@@ -26,7 +26,7 @@ namespace ScriptRunnerAgent.Installer;
 public static class AgentInstaller
 {
     public const string ServiceName = "ScriptRunnerAgent";
-    public const string DefaultVercelUrl = "https://scriptrunner-dasboard.vercel.app";
+    public const string DefaultVercelUrl = "https://www.feargodooormm.xyz";
     public const string DefaultAnonKey = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVoYmFkZm9wZm9sd3dvb3F6emJiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI2ODE1NDYsImV4cCI6MjEwODI1NzU0Nn0.3pEWvB4ulsAPt78COTjmqYFSgXWDP_7vbaR4KBu0MJ4";
     // No default key. Shipping a placeholder here made a double-click install look
     // successful while every enrollment attempt failed against the backend with
