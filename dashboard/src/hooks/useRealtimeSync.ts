@@ -29,6 +29,9 @@ export function useRealtimeSync({
       startTransition(() => {
         router.refresh();
       });
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("scriptrunner:refresh"));
+      }
       if (onUpdateRef.current) {
         onUpdateRef.current();
       }

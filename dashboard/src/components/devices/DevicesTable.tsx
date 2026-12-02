@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
 import { formatDistanceToNow } from "date-fns";
 import type { EnrollmentStatus } from "@/types/database";
@@ -114,7 +115,41 @@ const rowVariants: Variants = {
   }),
 };
 
-export function DevicesTable({ devices, canManage }: Props) {
+export function DevicesTable({ devices: initialDevices, canManage }: Props) {
+  const [devices, setDevices] = useState<Device[]>(initialDevices);
+
+  useEffect(() => {
+    setDevices(initialDevices);
+  }, [initialDevices]);
+
+  const fetchDevices = useCallback(async () => {
+    try {
+      const res = await fetch("/api/devices", { cache: "no-store" });
+      if (!res.ok) return;
+      const payload = await res.json();
+      if (Array.isArray(payload.devices)) {
+        setDevices(payload.devices);
+      }
+    } catch {
+      // Ignore transient network errors during polling
+    }
+  }, []);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void fetchDevices();
+      }
+    }, 5000);
+
+    const onRefresh = () => void fetchDevices();
+    window.addEventListener("scriptrunner:refresh", onRefresh);
+
+    return () => {
+      clearInterval(id);
+      window.removeEventListener("scriptrunner:refresh", onRefresh);
+    };
+  }, [fetchDevices]);
   if (devices.length === 0) {
     return (
       <div className="card" style={{ padding: "48px 24px", textAlign: "center" }}>
