@@ -20,8 +20,7 @@ export default async function SuperAdminOverviewPage() {
     { data: orgsData },
     { data: devicesData },
     { count: activeSubs },
-    { count: jobs24h },
-    { count: failedJobs24h },
+    { data: jobsData },
     { data: auditData },
   ] = await Promise.all([
     service
@@ -39,46 +38,58 @@ export default async function SuperAdminOverviewPage() {
       .eq("enrollment_status", "enrolled")
       .order("last_seen_at", { ascending: false, nullsFirst: false }),
     service.from("subscriptions").select("id", { count: "exact", head: true }).eq("status", "active"),
-    service.from("jobs").select("id", { count: "exact", head: true }).gte("created_at", since24h),
+    // Jobs are stored with a `state` enum, not a status column: filtering on
+    // `status` silently errored, which is why the console always reported
+    // "0 failed". Read the last 24h of jobs once and derive both totals here.
     service
       .from("jobs")
-      .select("id", { count: "exact", head: true })
+      .select("id, state, organization_id, created_at")
       .gte("created_at", since24h)
-      .eq("status", "failed"),
+      .order("created_at", { ascending: false })
+      .limit(2000),
     service
       .from("audit_events")
       .select("id, action, actor_type, timestamp, organizations(name)")
       .order("timestamp", { ascending: false })
-      .limit(10),
+      .limit(25),
   ]);
 
   const devices = devicesData ?? [];
-  const orgCounts = new Map<string, { enrolled: number; online: number }>();
+  const jobs = jobsData ?? [];
+  const orgCounts = new Map<string, { enrolled: number; online: number; jobs24h: number; failedJobs: number }>();
+  const isOnline = (lastSeenAt: string | null) =>
+    !!lastSeenAt && now - new Date(lastSeenAt).getTime() < onlineThresholdMs;
+  const isFailure = (state: string) => state === "failed" || state === "timed_out";
+
+  for (const job of jobs) {
+    const curr = orgCounts.get(job.organization_id) ?? { enrolled: 0, online: 0, jobs24h: 0, failedJobs: 0 };
+    curr.jobs24h += 1;
+    if (isFailure(job.state)) curr.failedJobs += 1;
+    orgCounts.set(job.organization_id, curr);
+  }
 
   let totalOnline = 0;
-  const endpoints: AdminEndpointSummary[] = devices.slice(0, 10).map((d) => {
-    const isOnline =
-      !!d.last_seen_at && now - new Date(d.last_seen_at).getTime() < onlineThresholdMs;
+  const endpoints: AdminEndpointSummary[] = devices.map((d) => {
+    const online = isOnline(d.last_seen_at);
+    if (online) totalOnline += 1;
     const orgRel = d.organizations as { name?: string } | { name?: string }[] | null;
     const orgName = Array.isArray(orgRel) ? orgRel[0]?.name : orgRel?.name;
     return {
       id: d.id,
-      hostname: d.hostname || d.display_name,
+      hostname: d.hostname || d.display_name || "Unnamed device",
+      orgId: d.organization_id,
       orgName: orgName || "Unknown",
       operatingSystem: d.operating_system || "Windows",
       agentVersion: d.agent_version || "1.0.0",
-      isOnline,
+      isOnline: online,
       lastSeenAt: d.last_seen_at,
     };
   });
 
   for (const d of devices) {
-    const isOnline =
-      !!d.last_seen_at && now - new Date(d.last_seen_at).getTime() < onlineThresholdMs;
-    if (isOnline) totalOnline++;
-    const curr = orgCounts.get(d.organization_id) ?? { enrolled: 0, online: 0 };
+    const curr = orgCounts.get(d.organization_id) ?? { enrolled: 0, online: 0, jobs24h: 0, failedJobs: 0 };
     curr.enrolled += 1;
-    if (isOnline) curr.online += 1;
+    if (isOnline(d.last_seen_at)) curr.online += 1;
     orgCounts.set(d.organization_id, curr);
   }
 
@@ -89,7 +100,7 @@ export default async function SuperAdminOverviewPage() {
         ? sub.subscription_plans[0]
         : sub.subscription_plans
       : null;
-    const counts = orgCounts.get(o.id) ?? { enrolled: 0, online: 0 };
+    const counts = orgCounts.get(o.id) ?? { enrolled: 0, online: 0, jobs24h: 0, failedJobs: 0 };
     return {
       id: o.id,
       name: o.name,
@@ -100,6 +111,8 @@ export default async function SuperAdminOverviewPage() {
       deviceLimit: sub?.device_limit || 5,
       enrolledCount: counts.enrolled,
       onlineCount: counts.online,
+      jobs24h: counts.jobs24h,
+      failedJobs24h: counts.failedJobs,
     };
   });
 
@@ -125,11 +138,13 @@ export default async function SuperAdminOverviewPage() {
         stats={{
           totalOrgs: orgs.length,
           activeOrgs: orgs.filter((o) => o.status !== "suspended").length,
+          suspendedOrgs: orgs.filter((o) => o.status === "suspended").length,
           onlineDevices: totalOnline,
           enrolledDevices: devices.length,
-          jobs24h: jobs24h ?? 0,
-          failedJobs24h: failedJobs24h ?? 0,
+          jobs24h: jobs.length,
+          failedJobs24h: jobs.filter((j) => isFailure(j.state)).length,
           activeSubs: activeSubs ?? 0,
+          generatedAt: new Date().toISOString(),
         }}
       />
     </>
