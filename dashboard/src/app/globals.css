@@ -1,29 +1,29 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,300;0,14..32,400;0,14..32,500;0,14..32,600;0,14..32,700;0,14..32,800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,300;0,14..32,400;0,14..32,500;0,14..32,600;0,14..32,700;0,14..32,800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
 @import "tailwindcss";
 
-/* Design Tokens */
+/* Design Tokens — Hacker Green & Black */
 :root {
-  --bg-base:        #000000;
-  --bg-surface:     #0a0a0a;
-  --bg-elevated:    #111111;
-  --bg-overlay:     #1a1a1a;
-  --bg-hover:       #222222;
-  --bg-active:      #2a2a2a;
+  --bg-base:        #020403;
+  --bg-surface:     #050a07;
+  --bg-elevated:    #08100b;
+  --bg-overlay:     #0c1811;
+  --bg-hover:       #112218;
+  --bg-active:      #162d20;
 
-  --border-subtle:  rgba(255,255,255,0.06);
-  --border-default: rgba(255,255,255,0.10);
-  --border-strong:  rgba(255,255,255,0.18);
-  --border-focus:   rgba(255,255,255,0.50);
+  --border-subtle:  rgba(0, 255, 102, 0.08);
+  --border-default: rgba(0, 255, 102, 0.16);
+  --border-strong:  rgba(0, 255, 102, 0.32);
+  --border-focus:   rgba(0, 255, 102, 0.65);
 
-  --text-primary:   #ffffff;
-  --text-secondary: rgba(255,255,255,0.60);
-  --text-tertiary:  rgba(255,255,255,0.35);
-  --text-disabled:  rgba(255,255,255,0.20);
+  --text-primary:   #d9ffe6;
+  --text-secondary: rgba(167, 243, 208, 0.72);
+  --text-tertiary:  rgba(110, 231, 183, 0.45);
+  --text-disabled:  rgba(110, 231, 183, 0.24);
 
-  --status-online:  #34d399;
-  --status-offline: rgba(255,255,255,0.25);
-  --status-warning: #fbbf24;
-  --status-error:   #f87171;
+  --status-online:  #00ff66;
+  --status-offline: rgba(110, 231, 183, 0.28);
+  --status-warning: #facc15;
+  --status-error:   #ff4d4d;
 
   --radius-sm:   6px;
   --radius-md:   10px;
@@ -54,19 +54,19 @@ html {
 }
 
 body {
-  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: 'JetBrains Mono', 'Inter', ui-monospace, SFMono-Regular, Menlo, monospace;
   background-color: var(--bg-base);
   color: var(--text-primary);
   min-height: 100vh;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.5;
 }
 
 /* Scrollbar */
 ::-webkit-scrollbar { width: 5px; height: 5px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: var(--radius-full); }
-::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.22); }
+::-webkit-scrollbar-thumb { background: rgba(0, 255, 102, 0.18); border-radius: var(--radius-full); }
+::-webkit-scrollbar-thumb:hover { background: rgba(0, 255, 102, 0.35); }
 
 /* Card */
 .card {
@@ -83,17 +83,17 @@ body {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: linear-gradient(135deg, rgba(255,255,255,0.025) 0%, transparent 60%);
+  background: linear-gradient(135deg, rgba(0, 255, 102, 0.035) 0%, transparent 60%);
   pointer-events: none;
 }
 
 .card-hover:hover {
   border-color: var(--border-strong);
-  box-shadow: var(--shadow-md);
+  box-shadow: 0 0 20px rgba(0, 255, 102, 0.08), var(--shadow-md);
 }
 
 .card-glass {
-  background: rgba(17,17,17,0.75);
+  background: rgba(5, 10, 7, 0.82);
   backdrop-filter: blur(20px) saturate(180%);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
 }
