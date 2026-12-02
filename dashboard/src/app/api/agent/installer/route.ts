@@ -35,6 +35,8 @@ const PACKAGE_BUCKET = process.env.PACKAGE_BUCKET || "packages";
 const PREBUILT_BUNDLE = "installers/ScriptRunner-Installer.zip";
 // One bundle per organization, published by scripts/Build-InstallerBundle.ps1.
 const orgBundlePath = (slug: string) => `installers/bundles/${slug}.zip`;
+// Windows Installer package for the same organization, published next to the ZIP.
+const orgMsiPath = (slug: string) => `installers/bundles/${slug}.msi`;
 const STORED_EXE_GZ = "installers/ScriptRunnerAgent.exe.gz";
 const STORED_EXE = "installers/ScriptRunnerAgent.exe";
 const STORED_PS1 = "installers/install-service.ps1";
@@ -76,6 +78,9 @@ export async function GET(req: NextRequest) {
     const orgParam = searchParams.get("organization_id") || undefined;
     const keyParam = searchParams.get("key"); // plaintext key if generated directly in UI
     const keyId = searchParams.get("key_id");
+    // "msi" serves the Windows Installer package instead of the ZIP bundle. It
+    // always carries this organization's own key, so key=/key_id are ignored.
+    const format = (searchParams.get("format") || "zip").toLowerCase();
 
     const admin = await requireAdmin(orgParam);
     const service = createServiceClient();
@@ -93,6 +98,32 @@ export async function GET(req: NextRequest) {
     const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVoYmFkZm9wZm9sd3dvb3F6emJiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI2ODE1NDYsImV4cCI6MjEwODI1NzU0Nn0.3pEWvB4ulsAPt78COTjmqYFSgXWDP_7vbaR4KBu0MJ4";
     const safeOrgSlug = (org?.slug || org?.name || "scriptrunner").replace(/[^a-zA-Z0-9_-]/g, "_");
     const filename = `ScriptRunner-Installer-${safeOrgSlug}.zip`;
+
+    if (format === "msi") {
+      const msiFilename = `ScriptRunner-Agent-${safeOrgSlug}.msi`;
+      try {
+        const { data: signed } = await service.storage
+          .from(PACKAGE_BUCKET)
+          .createSignedUrl(orgMsiPath(safeOrgSlug), 3600, { download: msiFilename });
+        if (signed?.signedUrl) {
+          return NextResponse.json(
+            { url: signed.signedUrl, filename: msiFilename },
+            { headers: { "Cache-Control": "no-store" } }
+          );
+        }
+      } catch (msiErr) {
+        console.error("Organization MSI installer unavailable:", msiErr);
+      }
+
+      return NextResponse.json(
+        {
+          error:
+            "No .msi installer has been published for this organization yet. " +
+            "Run scripts/Build-InstallerBundle.ps1 to build and upload it.",
+        },
+        { status: 404 }
+      );
+    }
 
     // Resolve the agent binary before creating a credential: a download served
     // from the prebuilt bundle never uses a newly generated key, and creating

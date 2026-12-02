@@ -53,7 +53,7 @@ export function DownloadsManager({
   const [installCommand, setInstallCommand] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState(false);
+  const [downloading, setDownloading] = useState<"zip" | "msi" | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const handleCopy = (text: string, label: string) => {
@@ -135,16 +135,17 @@ export function DownloadsManager({
 
   // Downloads the installer bundle through fetch so a JSON error response is
   // shown in the page instead of being saved as a file with the .zip name.
-  const downloadInstaller = async (key?: string) => {
-    setDownloading(true);
+  const downloadInstaller = async (format: "zip" | "msi" = "zip", key?: string) => {
+    setDownloading(format);
     setDownloadError(null);
     try {
-      // Cache-bust: an installer ZIP served from a stale response can carry an
+      // Cache-bust: an installer served from a stale response can carry an
       // enrollment key that has since been revoked, which fails at install time.
-      const res = await fetch(
-        `${key ? `/api/agent/installer?key=${encodeURIComponent(key)}&` : "/api/agent/installer?"}t=${Date.now()}`,
-        { cache: "no-store" }
-      );
+      const params = new URLSearchParams({ format, t: String(Date.now()) });
+      if (key) params.set("key", key);
+      const res = await fetch(`/api/agent/installer?${params.toString()}`, {
+        cache: "no-store",
+      });
 
       if (!res.ok) {
         const payload = await res.json().catch(() => null);
@@ -172,7 +173,8 @@ export function DownloadsManager({
       const blob = await res.blob();
       const disposition = res.headers.get("content-disposition") ?? "";
       const filename =
-        /filename="?([^";]+)"?/.exec(disposition)?.[1] ?? "ScriptRunner-Installer.zip";
+        /filename="?([^";]+)"?/.exec(disposition)?.[1] ??
+        (format === "msi" ? "ScriptRunner-Agent.msi" : "ScriptRunner-Installer.zip");
 
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
@@ -185,7 +187,7 @@ export function DownloadsManager({
     } catch (err) {
       setDownloadError(err instanceof Error ? err.message : "Installer download failed.");
     } finally {
-      setDownloading(false);
+      setDownloading(null);
     }
   };
 
@@ -282,8 +284,8 @@ export function DownloadsManager({
 
           <button
             type="button"
-            onClick={() => void downloadInstaller()}
-            disabled={downloading}
+            onClick={() => void downloadInstaller("zip")}
+            disabled={downloading !== null}
             className="btn btn-primary"
             style={{
               display: "flex",
@@ -297,8 +299,33 @@ export function DownloadsManager({
             }}
           >
             <Download style={{ width: 16, height: 16 }} />
-            {downloading ? "Preparing installer…" : "Download Installer Package (.ZIP)"}
+            {downloading === "zip" ? "Preparing installer…" : "Download Installer Package (.ZIP)"}
           </button>
+
+          <button
+            type="button"
+            onClick={() => void downloadInstaller("msi")}
+            disabled={downloading !== null}
+            className="btn btn-secondary"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              padding: "12px 20px",
+              fontSize: 14,
+              fontWeight: 600,
+              textDecoration: "none",
+            }}
+          >
+            <Download style={{ width: 16, height: 16 }} />
+            {downloading === "msi" ? "Preparing .msi…" : "Download Windows Installer (.MSI)"}
+          </button>
+
+          <p style={{ fontSize: 11, color: "var(--text-tertiary)", margin: 0 }}>
+            Use the .msi for Group Policy, Intune or any MSI-based deployment tool.
+            It installs the same pre-configured agent and service.
+          </p>
 
           {downloadError && (
             <p style={{ fontSize: 11.5, color: "#f87171", lineHeight: 1.4 }}>{downloadError}</p>
@@ -389,8 +416,8 @@ export function DownloadsManager({
               <div style={{ marginTop: 14 }}>
                 <button
                   type="button"
-                  onClick={() => void downloadInstaller(createdKeySecret)}
-                  disabled={downloading}
+                  onClick={() => void downloadInstaller("zip", createdKeySecret ?? undefined)}
+                  disabled={downloading !== null}
                   className="btn btn-sm btn-primary"
                   style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
                 >
@@ -440,7 +467,8 @@ export function DownloadsManager({
               <div>
                 <strong style={{ fontSize: 13 }}>Download & Extract</strong>
                 <p style={{ fontSize: 12, color: "var(--text-tertiary)", marginTop: 2 }}>
-                  Download the ZIP package above and extract it on the destination Windows PC.
+                  Download the ZIP package above and extract it on the destination Windows PC,
+                  or push the .MSI through Group Policy, Intune or your deployment tool.
                 </p>
               </div>
             </div>

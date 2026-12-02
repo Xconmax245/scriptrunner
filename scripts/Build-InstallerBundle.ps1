@@ -18,9 +18,16 @@
         README.txt
 
     and uploads the archive to installers/bundles/<slug>.zip, which the
-    /api/agent/installer route serves for that organization. When exactly one
-    organization is built it also refreshes installers/ScriptRunner-Installer.zip,
-    the fallback bundle used for organizations that have no bundle yet.
+    /api/agent/installer route serves for that organization. The same files are
+    also compiled into a Windows Installer package and uploaded to
+    installers/bundles/<slug>.msi, so administrators can deploy the agent with
+    group policy or a software-deployment tool instead of running the EXE.
+    When exactly one organization is built it also refreshes
+    installers/ScriptRunner-Installer.zip, the fallback bundle used for
+    organizations that have no bundle yet.
+
+    The MSI is built with the WiX Toolset CLI:
+        dotnet tool install --global wix
 
     The plaintext key only ever exists inside the uploaded ZIP. Re-run the script
     when a key is revoked, expires, or reaches its enrollment limit.
@@ -37,6 +44,11 @@
 .PARAMETER MaxEnrollments
     Enrollment limit for the generated key (default 50).
 
+.PARAMETER AllowUnsignedRelease
+    Publish the agent even though it has no valid Authenticode signature. Only
+    for internal/dev builds on a machine without the code-signing certificate;
+    a production release must be signed and published with the default gate on.
+
 .EXAMPLE
     pwsh scripts\Build-InstallerBundle.ps1
 
@@ -49,7 +61,8 @@ param(
     [string]$AppUrl = "https://scriptrunner-dasboard.vercel.app",
     [int]$ExpiryDays = 90,
     [int]$MaxEnrollments = 50,
-    [string]$Bucket = "packages"
+    [string]$Bucket = "packages",
+    [switch]$AllowUnsignedRelease
 )
 
 $ErrorActionPreference = "Stop"
@@ -99,6 +112,41 @@ foreach ($required in @($exePath, $ps1Path)) {
     if (-not (Test-Path $required)) {
         throw "$required not found. Build the agent first: dotnet publish agent\ScriptRunnerAgent.csproj -c Release -o agent\publish"
     }
+}
+
+# Never distribute an unsigned release binary. Signing is intentionally a
+# separate step because the private key must stay on the release machine/HSM.
+$signature = Get-AuthenticodeSignature -LiteralPath $exePath
+if ($signature.Status -ne "Valid") {
+    if (-not $AllowUnsignedRelease) {
+        throw "Refusing to package $exePath because its Authenticode status is '$($signature.Status)'. Sign and verify the release executable first, or pass -AllowUnsignedRelease for an internal/dev build."
+    }
+    Write-Warning "Publishing an UNSIGNED agent because -AllowUnsignedRelease was supplied (Authenticode status: $($signature.Status)). Do not distribute this build outside development."
+}
+$exeHash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash
+if ($signature.Status -eq "Valid") {
+    Write-Host "Verified signed release executable: $exePath"
+}
+else {
+    Write-Host "Packaging UNSIGNED release executable: $exePath"
+}
+Write-Host "SHA-256: $exeHash"
+
+# Fail before anything is uploaded: a release that publishes ZIPs but no MSI is
+# exactly the inconsistency this script now prevents.
+$wixCommand = Get-Command wix -ErrorAction SilentlyContinue
+$wixPath = if ($wixCommand) { $wixCommand.Source } else { $null }
+if (-not $wixPath) {
+    $candidate = Join-Path $env:USERPROFILE ".dotnet/tools/wix.exe"
+    if (Test-Path $candidate) { $wixPath = $candidate }
+}
+if (-not $wixPath) {
+    throw "The WiX Toolset CLI is required to publish the .msi installer. Install it with: dotnet tool install --global wix"
+}
+
+$msiScript = Join-Path $PSScriptRoot "Build-AgentMsi.ps1"
+if (-not (Test-Path $msiScript)) {
+    throw "$msiScript not found; it builds the .msi package from the published agent."
 }
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -258,7 +306,64 @@ SECURITY NOTE:
         Send-StorageObject -ObjectPath "installers/bundles/$slug.zip" -File $zipPath -ContentType "application/zip"
         Write-Host "   uploaded installers/bundles/$slug.zip"
 
-        $built += [pscustomobject]@{ Slug = $slug; Zip = $zipPath; KeyPrefix = $keyPrefix }
+        # The MSI carries the same organization configuration, so deploying it
+        # through GPO/Intune enrolls the PC exactly like running the EXE. It gets
+        # its own README because the MSI contains no ZIP and installs the
+        # service itself.
+        $msiReadme = @"
+==================================================================
+ScriptRunner Endpoint Agent - Windows Installer Package
+Organization: $($org.name)
+Generated: $((Get-Date).ToUniversalTime().ToString("r"))
+==================================================================
+
+The agent binary, its configuration (including this organization's enrollment
+key) and the ScriptRunnerAgent Windows Service are installed by this package.
+
+INTERACTIVE INSTALL
+1. Double-click the .msi file.
+2. Accept the Windows User Account Control (UAC) prompt.
+3. The computer appears in the dashboard within seconds.
+
+SILENT / MANAGED DEPLOYMENT (Group Policy, Intune, SCCM, PDQ)
+   msiexec /i "ScriptRunner-Agent-$slug.msi" /qn /norestart
+
+   Relevant options:
+   /qn          no user interface
+   /norestart   never reboot the endpoint
+   /l*v log.txt verbose installation log
+
+   Uninstall:
+   msiexec /x "ScriptRunner-Agent-$slug.msi" /qn /norestart
+
+INSTALL LOCATION
+   C:\Program Files\ScriptRunnerAgent\ScriptRunnerAgent.exe
+   C:\Program Files\ScriptRunnerAgent\appsettings.json
+   C:\ProgramData\ScriptRunnerAgent\state\   (device identity)
+
+SECURITY NOTE:
+- This package is configured exclusively for organization: $($org.name).
+- It contains a rate-limited, revocable enrollment credential.
+- Once installed, the computer receives its own independent device credentials.
+- Revoking this installer key will NOT disconnect computers already enrolled.
+==================================================================
+"@
+        $msiReadmePath = Join-Path $work "MSI-README.txt"
+        [System.IO.File]::WriteAllText($msiReadmePath, $msiReadme, $utf8)
+
+        $msiPath = Join-Path $tempRoot "$slug.msi"
+        & $msiScript `
+            -AgentExe $exePath `
+            -ConfigPath (Join-Path $work "appsettings.json") `
+            -ReadmePath $msiReadmePath `
+            -OutputPath $msiPath `
+            -ProductName "ScriptRunner Agent ($($org.name))"
+
+        $msiMb = [math]::Round((Get-Item $msiPath).Length / 1MB, 2)
+        Send-StorageObject -ObjectPath "installers/bundles/$slug.msi" -File $msiPath -ContentType "application/x-msi"
+        Write-Host "   uploaded installers/bundles/$slug.msi ($msiMb MB)"
+
+        $built += [pscustomobject]@{ Slug = $slug; Zip = $zipPath; Msi = $msiPath; KeyPrefix = $keyPrefix }
     }
 
     if ($built.Count -eq 1) {

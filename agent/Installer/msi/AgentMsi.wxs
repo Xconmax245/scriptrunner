@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Windows Installer package for the ScriptRunner endpoint agent.
+
+    This source is compiled per organization by scripts/Build-AgentMsi.ps1 so the
+    packaged appsettings.json carries that organization's enrollment key, exactly
+    like the per-organization ZIP bundle. The MSI installs the agent binary plus
+    its configuration and registers the Windows Service itself; no custom actions
+    and no nested installer run are involved.
+
+    Required preprocessor variables:
+      AgentExe     full path to the published ScriptRunnerAgent.exe
+      ConfigJson   full path to the generated appsettings.json
+      Readme       full path to README.txt
+      Version      numeric product version, e.g. 1.2.0
+      ProductName  display name, e.g. "ScriptRunner Agent (Acme Corp)"
+      UpgradeCode  stable GUID for this product line
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="$(var.ProductName)"
+      Manufacturer="Corporate Systems"
+      Version="$(var.Version)"
+      UpgradeCode="$(var.UpgradeCode)"
+      Compressed="yes"
+      Scope="perMachine"
+      InstallerVersion="500">
+
+    <SummaryInformation Description="$(var.ProductName)" Manufacturer="Corporate Systems" />
+
+    <!-- Reinstalling or upgrading replaces the previous version in place and
+         keeps the enrollment key from the newly built package. -->
+    <MajorUpgrade
+        AllowSameVersionUpgrades="yes"
+        DowngradeErrorMessage="A newer version of $(var.ProductName) is already installed." />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="ScriptRunnerAgent" />
+    </StandardDirectory>
+
+    <Feature Id="Agent" Title="$(var.ProductName)" Level="1" AllowAbsent="no">
+      <ComponentGroupRef Id="AgentComponents" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="AgentComponents" Directory="INSTALLFOLDER">
+      <!-- The service is owned by the same component as the binary so removing
+           the product also stops and deletes the service. -->
+      <Component Id="AgentExecutable" Guid="A7C51C93-4A1F-4E8E-9E4B-1F0C6D2A8B31">
+        <File
+            Id="AgentExe"
+            Source="$(var.AgentExe)"
+            Name="ScriptRunnerAgent.exe"
+            KeyPath="yes" />
+
+        <ServiceInstall
+            Id="AgentServiceInstall"
+            Name="ScriptRunnerAgent"
+            DisplayName="ScriptRunner Authorized Agent"
+            Description="Authorized corporate background execution agent for remote PowerShell administration."
+            Type="ownProcess"
+            Start="auto"
+            ErrorControl="normal"
+            Arguments="--service" />
+
+        <ServiceControl
+            Id="AgentServiceControl"
+            Name="ScriptRunnerAgent"
+            Stop="both"
+            Remove="uninstall"
+            Wait="yes" />
+      </Component>
+
+      <!-- Organization endpoint + enrollment key. Installed as a regular file so
+           an MSI upgrade rewrites it. -->
+      <Component Id="AgentConfiguration" Guid="B2E84F0D-6C77-4C2B-8E1D-3A9B5D7C4F62">
+        <File
+            Id="AppSettingsJson"
+            Source="$(var.ConfigJson)"
+            Name="appsettings.json"
+            KeyPath="yes" />
+      </Component>
+
+      <Component Id="AgentReadme" Guid="C4D19A25-8E03-4B6F-A7C5-6E2F1B8D9A47">
+        <File
+            Id="ReadmeTxt"
+            Source="$(var.Readme)"
+            Name="README.txt"
+            KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>
