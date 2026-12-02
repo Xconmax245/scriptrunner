@@ -25,6 +25,13 @@ const POSSIBLE_PS1_PATHS = [
 ];
 
 const PACKAGE_BUCKET = process.env.PACKAGE_BUCKET || "packages";
+// Enrollment keys minted by an installer download are deliberately rate-limited,
+// so a leaked or re-shared installer cannot enroll an unbounded fleet. Both the
+// single-EXE flow and the assembled ZIP bundle use these same limits.
+const INSTALLER_KEY_DAYS = 90;
+const INSTALLER_KEY_MAX_ENROLLMENTS = 50;
+const installerKeyExpiry = () =>
+  new Date(Date.now() + INSTALLER_KEY_DAYS * 24 * 3600 * 1000).toISOString();
 // The self-contained single-file agent is ~71 MB and this project rejects
 // uploads above ~50 MB, so the stored copy is gzipped (~30 MB). Serverless
 // deployments have no agent/publish directory, which is why the bundle is
@@ -111,6 +118,8 @@ export async function GET(req: NextRequest) {
           key_hash: keyHash,
           key_prefix: keyPrefix,
           created_by: admin.userId,
+          expires_at: installerKeyExpiry(),
+          max_enrollments: INSTALLER_KEY_MAX_ENROLLMENTS,
         });
         if (keyErr) {
           console.error("Failed to create enrollment key for exe:", keyErr.message);
@@ -285,11 +294,11 @@ export async function GET(req: NextRequest) {
         }
       }
 
-      // Generate a dedicated deployment installer key (valid for 90 days, 100 uses)
+      // Generate a dedicated deployment installer key (valid for 90 days, 50 uses)
       const rawKey = crypto.randomBytes(32).toString("hex");
       const keyHash = crypto.createHash("sha256").update(rawKey, "utf8").digest("hex");
       const keyPrefix = rawKey.substring(0, 8);
-      const expiresAt = new Date(Date.now() + 90 * 24 * 3600 * 1000).toISOString();
+      const expiresAt = installerKeyExpiry();
 
       await service.from("organization_enrollment_keys").insert({
         organization_id: admin.organizationId,
@@ -298,7 +307,7 @@ export async function GET(req: NextRequest) {
         key_prefix: keyPrefix,
         created_by: admin.userId,
         expires_at: expiresAt,
-        max_enrollments: 50,
+        max_enrollments: INSTALLER_KEY_MAX_ENROLLMENTS,
       });
 
       enrollmentKey = rawKey;
